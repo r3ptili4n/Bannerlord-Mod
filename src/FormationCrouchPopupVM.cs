@@ -1,106 +1,158 @@
 using System;
 using TaleWorlds.Library;
-using TaleWorlds.MountAndBlade;
 
-namespace SoldierBehaviorTweaks
+namespace SoldierBehaviorTweaks;
+
+public class FormationCrouchPopupVM : ViewModel
 {
-    public class FormationCrouchPopupVM : ViewModel
-    {
-        public event Action? OnConfirmed;
-        public event Action? OnCancelled;
+	private int _selectedFormationIndex;
 
-        private int _selectedFormationIndex;
-        private int _crouchMode;
-        private string _title = string.Empty;
+	private int _crouchMode;
 
-        public FormationCrouchPopupVM(int defaultFormationIndex)
-        {
-            _selectedFormationIndex = defaultFormationIndex < 0 ? 0 : defaultFormationIndex > 7 ? 7 : defaultFormationIndex;
-            UpdateTitle();
-            UpdateFormationState();
-        }
+	private string _title = string.Empty;
 
-        [DataSourceProperty]
-        public string Title
-        {
-            get => _title;
-            set
-            {
-                if (_title != value)
-                {
-                    _title = value;
-                    OnPropertyChanged(nameof(Title));
-                }
-            }
-        }
+	private readonly Func<int, bool> _isFormationCrouchEnabled;
 
-        [DataSourceProperty]
-        public int SelectedFormationIndex
-        {
-            get => _selectedFormationIndex;
-            set
-            {
-                if (_selectedFormationIndex != value)
-                {
-                    _selectedFormationIndex = value;
-                    OnPropertyChanged(nameof(SelectedFormationIndex));
-                    OnPropertyChanged(nameof(FormationLabelText));
-                    UpdateTitle();
-                    UpdateFormationState();
-                }
-            }
-        }
+	[DataSourceProperty]
+	public string Title
+	{
+		get
+		{
+			return _title;
+		}
+		set
+		{
+			if (_title != value)
+			{
+				_title = value;
+				((ViewModel)this).OnPropertyChanged("Title");
+			}
+		}
+	}
 
-        [DataSourceProperty]
-        public string FormationLabelText => $"编队 {_selectedFormationIndex + 1}";
+	[DataSourceProperty]
+	public int SelectedFormationIndex
+	{
+		get
+		{
+			return _selectedFormationIndex;
+		}
+		set
+		{
+			if (_selectedFormationIndex != value)
+			{
+				_selectedFormationIndex = value;
+				((ViewModel)this).OnPropertyChanged("SelectedFormationIndex");
+				((ViewModel)this).OnPropertyChanged("FormationLabelText");
+				UpdateTitle();
+				UpdateFormationState();
+			}
+		}
+	}
 
-        [DataSourceProperty]
-        public int CrouchMode
-        {
-            get => _crouchMode;
-            set
-            {
-                if (_crouchMode != value)
-                {
-                    _crouchMode = value;
-                    OnPropertyChanged(nameof(CrouchMode));
-                    OnPropertyChanged(nameof(IsCrouchDown));
-                    OnPropertyChanged(nameof(IsCrouchUp));
-                    OnPropertyChanged(nameof(CurrentStateText));
-                }
-            }
-        }
+	[DataSourceProperty]
+	public string FormationLabelText => $"编队 {_selectedFormationIndex + 1}";
 
-        [DataSourceProperty] public bool IsCrouchDown => _crouchMode == 1;
-        [DataSourceProperty] public bool IsCrouchUp => _crouchMode == 0;
-        [DataSourceProperty] public string CurrentStateText => _crouchMode == 1 ? "当前状态：下蹲" : "当前状态：起身";
+	[DataSourceProperty]
+	public int CrouchMode
+	{
+		get
+		{
+			return _crouchMode;
+		}
+		set
+		{
+			if (_crouchMode != value)
+			{
+				_crouchMode = value;
+				((ViewModel)this).OnPropertyChanged("CrouchMode");
+				((ViewModel)this).OnPropertyChanged("IsCrouchDown");
+				((ViewModel)this).OnPropertyChanged("IsCrouchUp");
+				((ViewModel)this).OnPropertyChanged("CurrentStateText");
+			}
+		}
+	}
 
-        [DataSourceProperty] public string ConfirmText => "确认";
-        [DataSourceProperty] public string CancelText => "取消";
+	[DataSourceProperty]
+	public bool IsCrouchDown => _crouchMode == 1;
 
-        private void UpdateTitle() => Title = $"编队 {_selectedFormationIndex + 1} 下蹲设置";
+	[DataSourceProperty]
+	public bool IsCrouchUp => _crouchMode == 0;
 
-        private void UpdateFormationState()
-        {
-            var playerTeam = Agent.Main?.Team;
-            if (playerTeam == null) return;
-            CrouchMode = CrouchToggleBehavior.IsFormationCrouchEnabled(playerTeam, _selectedFormationIndex) ? 1 : 0;
-        }
+	[DataSourceProperty]
+	public string CurrentStateText
+	{
+		get
+		{
+			if (_crouchMode != 1)
+			{
+				return "当前状态：起身";
+			}
+			return "当前状态：下蹲";
+		}
+	}
 
-        public void ExecuteScrollLeft()
-        {
-            if (_selectedFormationIndex > 0) SelectedFormationIndex--;
-        }
+	[DataSourceProperty]
+	public string ConfirmText => "确认";
 
-        public void ExecuteScrollRight()
-        {
-            if (_selectedFormationIndex < 7) SelectedFormationIndex++;
-        }
+	[DataSourceProperty]
+	public string CancelText => "取消";
 
-        public void ExecuteSetCrouchDown() => CrouchMode = 1;
-        public void ExecuteSetCrouchUp() => CrouchMode = 0;
+	public event Action? OnConfirmed;
 
-        public void ExecuteConfirm() => OnConfirmed?.Invoke();
-        public void ExecuteCancel() => OnCancelled?.Invoke();
-    }
+	public event Action? OnCancelled;
+
+	public FormationCrouchPopupVM(int defaultFormationIndex, Func<int, bool> isFormationCrouchEnabled)
+	{
+		_isFormationCrouchEnabled = isFormationCrouchEnabled ?? throw new ArgumentNullException("isFormationCrouchEnabled");
+		_selectedFormationIndex = ((defaultFormationIndex >= 0) ? ((defaultFormationIndex > 7) ? 7 : defaultFormationIndex) : 0);
+		UpdateTitle();
+		UpdateFormationState();
+	}
+
+	private void UpdateTitle()
+	{
+		Title = $"编队 {_selectedFormationIndex + 1} 下蹲设置";
+	}
+
+	private void UpdateFormationState()
+	{
+		CrouchMode = (_isFormationCrouchEnabled(_selectedFormationIndex) ? 1 : 0);
+	}
+
+	public void ExecuteScrollLeft()
+	{
+		if (_selectedFormationIndex > 0)
+		{
+			SelectedFormationIndex--;
+		}
+	}
+
+	public void ExecuteScrollRight()
+	{
+		if (_selectedFormationIndex < 7)
+		{
+			SelectedFormationIndex++;
+		}
+	}
+
+	public void ExecuteSetCrouchDown()
+	{
+		CrouchMode = 1;
+	}
+
+	public void ExecuteSetCrouchUp()
+	{
+		CrouchMode = 0;
+	}
+
+	public void ExecuteConfirm()
+	{
+		OnConfirmed?.Invoke();
+	}
+
+	public void ExecuteCancel()
+	{
+		OnCancelled?.Invoke();
+	}
 }

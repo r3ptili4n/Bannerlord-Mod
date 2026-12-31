@@ -1,0 +1,44 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>部队行为微调 · 1.5.7 源码索引</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f2ec;color:#1a2c32;font:15px/1.5 "Microsoft YaHei",sans-serif}header{background:#102833;color:#f9f7ef;padding:22px 3vw 19px;display:flex;align-items:center;justify-content:space-between;gap:15px;flex-wrap:wrap}h1{font-size:24px;letter-spacing:1px;margin:2px 0 0}small{color:#e4c084;letter-spacing:2px;font:bold 12px Consolas,monospace}header div+div{color:#ccdce0;font-size:13px;text-align:right}main{margin:18px 3vw}nav,.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}button,input,select{border:1px solid #c7cdc9;background:#fffefa;font:inherit;color:inherit;border-radius:6px;padding:8px 14px;min-width:0}button,select{cursor:pointer}button:hover,button.active{background:#166258;color:white}input{flex:1 1 250px}select{max-width:100%}#stats{margin-left:auto;font-size:13px;color:#536368}.body{display:grid;grid-template-columns:41% 59%;height:calc(100vh - 273px);min-height:430px;border:1px solid #c7cdc9;border-radius:9px;overflow:hidden}#list,article{overflow:auto;background:#fffefa}#list button{text-align:left;display:block;width:100%;border:0;border-bottom:1px solid #dbe0da;border-radius:0;padding:12px 16px;overflow-wrap:anywhere}#list button.active{box-shadow:inset 4px 0 #e8b16c}#list span{font-size:12px;opacity:.8}b{font-weight:600}code{display:block;font:14px/1.5 Consolas,monospace;margin-top:5px}article{background:#132832;color:#dbe4e1;display:flex;flex-direction:column}#desc{padding:16px 18px;background:#213946;overflow-wrap:anywhere}#desc b{color:#e9c38a}pre{flex:1;overflow:auto;margin:0;padding:12px 0 45px;tab-size:3;font:14px/1.65 Consolas,monospace;white-space:pre}pre div{width:max-content;min-width:100%;padding-right:12px}pre span{display:inline-block;text-align:right;user-select:none;color:#8dabae;min-width:48px;margin-right:15px}pre .hit{background:#504733;color:#ffe4ad}footer{font-size:12px;color:#58676c;padding-top:10px}#list p{padding:15px}button:focus-visible,input:focus-visible,select:focus-visible{outline:solid #d88f28 2px}@media(max-width:840px){.body{display:flex;flex-direction:column;height:auto}#list{height:34vh}article{height:57vh}header div+div{text-align:left}nav button{padding:7px}#stats{width:100%}}
+</style>
+<header><div><small>SOLDIER BEHAVIOR TWEAKS　 /　 1.5.7</small><h1>部队行为微调 · 源码索引</h1></div><div>__FILES__ 个 C# 文件　 /　 __LINES__ 行　 /　 __EXT__ 个外部符号签名<br>游戏引用 1.5.7　 ·　 MCM __MCM__</div></header>
+<main><div class="bar"><input id="q" placeholder="搜索接口、方法、设置、枚举或代码行，例如 ChargeWithTarget" aria-label="搜索"><select id="file" aria-label="文件"><option value="">所有文件</option></select><button id="clear">重置</button></div>
+<nav id="tabs"></nav><div class="body"><section id="list"></section><article><div id="desc"></div><pre id="code"></pre></article></div>
+<footer>点击条目定位源码。左侧按符号引用位置列出，数字为源文件行号或枚举值。只读快照，仅供本机使用。符号索引不涵盖原生实现、反射绑定及战场效果。</footer></main>
+<script>
+const data=__DATA__,src=__SRC__;
+const el=id=>document.getElementById(id), list=el('list'), q=el('q'), code=el('code'), file=el('file'), tabs=el('tabs'),desc=el('desc');
+let mode='声明', selected, results, limit;
+function elem(tag,to,txt,cls=''){let n=document.createElement(tag);n.textContent=txt;n.className=cls;to.append(n);return n}
+for(let n of Object.keys(src).sort())elem('option',file,n).value=n;
+for(let [k,n] of Object.entries({'声明':'成员声明','游戏':'游戏 API','MCM':'MCM','内部':'内部引用','枚举':'枚举值','文件':'源文件','全部':'全部'})){
+ let b=elem('button',tabs,n);b.dataset.mode=k;b.onclick=()=>{mode=k;if(k==='枚举')file.value='';render()}
+}
+let stats=elem('span',tabs,'');stats.id='stats';
+function select(r,b){
+ if(selected)selected.classList.remove('active');selected=b;b.classList.add('active');
+ let [k,f,l,w,t,s]=r;desc.replaceChildren();code.replaceChildren();
+ elem('b',desc,f?f+' · L'+l+'　'+w:w+' · '+l);elem('code',desc,s);
+ let lines=f?src[f]:data.filter(x=>x[0]==='枚举'&&x[3]===w).map(x=>x[5]);let focus;
+ let frag=document.createDocumentFragment();
+ lines.forEach((s,i)=>{let d=elem('div',frag,'');elem('span',d,f?i+1:'');d.append(document.createTextNode(s));if(f?i+1===l:s===r[5]){focus=d;d.className='hit'}});
+ code.append(frag);code.scrollLeft=0;code.scrollTop=focus?Math.max(0,focus.offsetTop-code.offsetTop-code.clientHeight*.33):0
+}
+function render(){
+ for(let b of tabs.querySelectorAll('button'))b.classList.toggle('active',b.dataset.mode===mode);
+ let words=q.value.trim().toLowerCase().split(/\s+/);
+ results=data.filter(r=>(mode==='全部'||mode===r[0])&&(!file.value||r[1]===file.value)&&words.every(w=>(r.join(' ')+' '+(r[1]?src[r[1]][r[2]-1]:'')).toLowerCase().includes(w)));
+ list.replaceChildren();desc.replaceChildren();code.replaceChildren();stats.textContent=results.length+' 条结果';limit=0;list.scrollTop=0;
+ if(!results.length){elem('p',list,'无匹配条目。可切换到“全部”或清空筛选。');return}
+ add();select(results[0],list.firstChild);
+}
+function add(){let end=Math.min(results.length,limit+90);for(;limit<end;limit++){
+ let r=results[limit],[k,f,l,w,t,s]=r,b=elem('button',list,'');
+ elem('span',b,k+'　'+(f?f+' · '+l:w+' · '+l)+'　'+t);
+ elem('code',b,s.replace(/(TaleWorlds\.(MountAndBlade|Core|Engine|Library|ObjectSystem|ScreenSystem|InputSystem)|SoldierBehaviorTweaks)\./g,''));
+ b.onclick=()=>select(r,b)
+}}
+list.onscroll=()=>{if(list.scrollTop+list.clientHeight+200>list.scrollHeight)add()};
+q.oninput=()=>{if(q.value)mode='全部';render()};file.onchange=()=>{if(file.value&&mode==='枚举')mode='全部';render()};el('clear').onclick=()=>{q.value='';file.value='';mode='声明';render()};render()
+</script></html>

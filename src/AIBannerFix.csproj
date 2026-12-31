@@ -1,30 +1,32 @@
-<Project Sdk="Microsoft.NET.Sdk">
-
+﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net472</TargetFramework>
     <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
     <LangVersion>10.0</LangVersion>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>SoldierBehaviorTweaks</AssemblyName>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <OutputPath>..\bin\Win64_Shipping_Client\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
-    <GameFolder>E:\steam\steamapps\common\Mount &amp; Blade II Bannerlord</GameFolder>
+    <GameFolder Condition="'$(GameFolder)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\..\..\..'))</GameFolder>
+    <ClientDir>$(GameFolder)\bin\Win64_Shipping_Client</ClientDir>
+    <McmDll Condition="'$(McmDll)' == '' and Exists('$(GameFolder)\Modules\1.5.7\Bannerlord.MBOptionScreen\bin\Win64_Shipping_Client\MCMv5.dll')">$(GameFolder)\Modules\1.5.7\Bannerlord.MBOptionScreen\bin\Win64_Shipping_Client\MCMv5.dll</McmDll>
+    <McmDll Condition="'$(McmDll)' == ''">$(GameFolder)\Modules\Bannerlord.MBOptionScreen\bin\Win64_Shipping_Client\MCMv5.dll</McmDll>
   </PropertyGroup>
-
   <ItemGroup>
-    <Reference Include="$(GameFolder)\bin\Win64_Shipping_Client\TaleWorlds.*.dll" Exclude="$(GameFolder)\bin\Win64_Shipping_Client\TaleWorlds.Native.dll">
+    <Reference Include="$(ClientDir)\TaleWorlds.*.dll" Exclude="$(ClientDir)\TaleWorlds.Native.dll">
       <HintPath>%(Identity)</HintPath>
       <Private>False</Private>
     </Reference>
-
-    <Reference Include="$(GameFolder)\Modules\Bannerlord.MBOptionScreen\bin\Win64_Shipping_Client\MCMv5.dll">
-      <HintPath>$(GameFolder)\Modules\Bannerlord.MBOptionScreen\bin\Win64_Shipping_Client\MCMv5.dll</HintPath>
+    <Reference Include="MCMv5">
+      <HintPath>$(McmDll)</HintPath>
       <Private>False</Private>
     </Reference>
   </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Include="Bannerlord.MCM" Version="5.11.4" />
-  </ItemGroup>
-
+  <Target Name="ValidateBannerlordReferences" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(ClientDir)\TaleWorlds.MountAndBlade.dll')" Text="Missing Bannerlord assemblies. Set GameFolder to the 1.5.7 installation." />
+    <Error Condition="!Exists('$(McmDll)')" Text="MCMv5.dll missing. Set McmDll to the installed MCM assembly." />
+  </Target>
 </Project>

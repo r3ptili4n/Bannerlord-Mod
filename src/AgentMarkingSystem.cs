@@ -1,333 +1,497 @@
 using System;
 using System.Collections.Generic;
+using MCM.Abstractions.Base.Global;
 using TaleWorlds.Core;
 using TaleWorlds.Library;
 using TaleWorlds.MountAndBlade;
 
-namespace SoldierBehaviorTweaks
+namespace SoldierBehaviorTweaks;
+
+public class AgentMarkingSystem : MissionBehavior
 {
-    /// <summary>
-    /// 战场代理标记器。沿用旧版定时扫描逻辑，避免武器系统被事件热更新持续放大。
-    /// </summary>
-    public class AgentMarkingSystem : MissionBehavior
-    {
-        public override MissionBehaviorType BehaviorType => MissionBehaviorType.Other;
+	private float _scanTimer;
 
-        public Dictionary<int, Agent> ActiveAgentsByIndex { get; } = new();
-        public HashSet<int> WeaponRelevantAgentIndices { get; } = new();
-        public HashSet<int> CavalryAgentIndices { get; } = new();
-        public HashSet<Formation> BannerBearerFormations { get; } = new();
+	private bool _initialized;
 
-        private float _scanTimer;
-        private bool _initialized;
-        private int _cleanupCounter;
-        private BannerBearerLogic? _subscribedBannerLogic;
+	private int _cleanupCounter;
 
-        private const float InitialDelay = 2f;
-        private const float RefreshInterval = 12f;
+	private BannerBearerLogic? _subscribedBannerLogic;
 
-        private static readonly HashSet<WeaponClass> ThrowClasses = new()
-        {
-            WeaponClass.ThrowingAxe, WeaponClass.Javelin, WeaponClass.ThrowingKnife,
-        };
+	private const float InitialDelay = 2f;
 
-        private static readonly HashSet<WeaponClass> TwoHandedClasses = new()
-        {
-            WeaponClass.TwoHandedSword, WeaponClass.TwoHandedAxe,
-        };
+	private const float RefreshInterval = 12f;
 
-        public override void OnMissionTick(float dt)
-        {
-            Mission mission = Mission;
-            if (mission == null || !mission.IsLoadingFinished || !mission.IsDeploymentFinished)
-                return;
+	private static readonly HashSet<WeaponClass> ThrowClasses = new HashSet<WeaponClass>
+	{
+		WeaponClass.ThrowingAxe,
+		WeaponClass.Javelin,
+		WeaponClass.ThrowingKnife
+	};
 
-            if (!_initialized)
-            {
-                _scanTimer += dt;
-                if (_scanTimer < InitialDelay)
-                    return;
+	private static readonly HashSet<WeaponClass> TwoHandedClasses = new HashSet<WeaponClass>
+	{
+		WeaponClass.TwoHandedSword,
+		WeaponClass.TwoHandedAxe
+	};
 
-                FullScan(mission);
-                EnsureBannerLogicEvents(mission);
-                _initialized = true;
-                _scanTimer = 0f;
-                return;
-            }
+	private static readonly HashSet<WeaponClass> OneHandedClasses = new HashSet<WeaponClass>
+	{
+		WeaponClass.OneHandedSword,
+		WeaponClass.OneHandedAxe,
+		WeaponClass.OneHandedPolearm
+	};
 
-            EnsureBannerLogicEvents(mission);
+	private static readonly HashSet<WeaponClass> ShieldClasses = new HashSet<WeaponClass>
+	{
+		WeaponClass.SmallShield,
+		WeaponClass.LargeShield
+	};
 
-            _scanTimer -= dt;
-            if (_scanTimer > 0f)
-                return;
+	private static readonly HashSet<WeaponClass> RangedClasses = new HashSet<WeaponClass>
+	{
+		WeaponClass.Bow,
+		WeaponClass.Crossbow
+	};
 
-            _scanTimer = RefreshInterval;
-            IncrementalScan(mission);
-        }
+	public override MissionBehaviorType BehaviorType => MissionBehaviorType.Other;
 
-        private void FullScan(Mission mission)
-        {
-            try
-            {
-                ActiveAgentsByIndex.Clear();
-                WeaponRelevantAgentIndices.Clear();
-                CavalryAgentIndices.Clear();
-                BannerBearerFormations.Clear();
+	public Dictionary<int, Agent> ActiveAgentsByIndex { get; } = new Dictionary<int, Agent>();
 
-                foreach (Agent agent in mission.Agents)
-                {
-                    if (!agent.IsActive())
-                        continue;
+	public HashSet<int> WeaponRelevantAgentIndices { get; } = new HashSet<int>();
 
-                    ActiveAgentsByIndex[agent.Index] = agent;
+	public HashSet<int> TwoHandedShieldAgentIndices { get; } = new HashSet<int>();
 
-                    if (!agent.IsAIControlled)
-                        continue;
+	public HashSet<int> CavalryAgentIndices { get; } = new HashSet<int>();
 
-                    if (agent.HasMount)
-                        CavalryAgentIndices.Add(agent.Index);
+	public HashSet<Formation> BannerBearerFormations { get; } = new HashSet<Formation>();
 
-                    if (HasRelevantWeapons(agent))
-                        WeaponRelevantAgentIndices.Add(agent.Index);
-                }
+	public override void OnAgentBuild(Agent agent, Banner banner)
+	{
+		try
+		{
+			TrackAgent(agent);
+		}
+		catch (Exception ex)
+		{
+			Debug.Print("[SoldierBehaviorTweaks] OnAgentBuild track error: " + ex.Message, 0, (DebugColor)12, 17592186044416uL);
+			DiagnosticLog.Exception("MARK_BUILD", ex);
+		}
+	}
 
-                RefreshBannerBearerFormations(mission);
-            }
-            catch (Exception ex)
-            {
-                Debug.Print("[SoldierBehaviorTweaks] FullScan error: " + ex.Message);
-            }
-        }
+	public override void OnMissionTick(float dt)
+	{
+		Mission mission = base.Mission;
+		if (mission == null || !mission.IsLoadingFinished || !mission.IsDeploymentFinished)
+		{
+			return;
+		}
+		if (!_initialized)
+		{
+			_scanTimer += dt;
+			if (!(_scanTimer < 2f))
+			{
+				FullScan(mission);
+				EnsureBannerLogicEvents(mission);
+				_initialized = true;
+				_scanTimer = 0f;
+			}
+		}
+		else
+		{
+			EnsureBannerLogicEvents(mission);
+			_scanTimer -= dt;
+			if (!(_scanTimer > 0f))
+			{
+				_scanTimer = 12f;
+				IncrementalScan(mission);
+			}
+		}
+	}
 
-        private void IncrementalScan(Mission mission)
-        {
-            try
-            {
-                foreach (Agent agent in mission.Agents)
-                {
-                    if (!agent.IsActive())
-                        continue;
+	private void FullScan(Mission mission)
+	{
+		try
+		{
+			ActiveAgentsByIndex.Clear();
+			WeaponRelevantAgentIndices.Clear();
+			TwoHandedShieldAgentIndices.Clear();
+			CavalryAgentIndices.Clear();
+			BannerBearerFormations.Clear();
+			foreach (Agent item in (List<Agent>)(object)mission.Agents)
+			{
+				TrackAgent(item);
+			}
+			RefreshBannerBearerFormations(mission);
+			DiagnosticLog.Write("MARK_SCAN", "full active=" + ActiveAgentsByIndex.Count + " weaponRelevant=" + WeaponRelevantAgentIndices.Count + " twoHandedShield=" + TwoHandedShieldAgentIndices.Count + " cavalry=" + CavalryAgentIndices.Count + " bannerFormations=" + BannerBearerFormations.Count);
+		}
+		catch (Exception ex)
+		{
+			Debug.Print("[SoldierBehaviorTweaks] FullScan error: " + ex.Message, 0, (DebugColor)12, 17592186044416uL);
+			DiagnosticLog.Exception("MARK_SCAN", ex);
+		}
+	}
 
-                    ActiveAgentsByIndex[agent.Index] = agent;
+	private void IncrementalScan(Mission mission)
+	{
+		try
+		{
+			foreach (Agent item in (List<Agent>)(object)mission.Agents)
+			{
+				TrackAgent(item);
+			}
+			RefreshBannerBearerFormations(mission);
+			_cleanupCounter++;
+			if (_cleanupCounter % 2 == 0)
+			{
+				CleanDeadAgents(mission);
+			}
+			DiagnosticLog.Write("MARK_SCAN", "incremental active=" + ActiveAgentsByIndex.Count + " weaponRelevant=" + WeaponRelevantAgentIndices.Count + " twoHandedShield=" + TwoHandedShieldAgentIndices.Count + " cavalry=" + CavalryAgentIndices.Count + " bannerFormations=" + BannerBearerFormations.Count);
+		}
+		catch (Exception ex)
+		{
+			Debug.Print("[SoldierBehaviorTweaks] IncrementalScan error: " + ex.Message, 0, (DebugColor)12, 17592186044416uL);
+			DiagnosticLog.Exception("MARK_SCAN", ex);
+		}
+	}
 
-                    if (!agent.IsAIControlled)
-                        continue;
+	private void TrackAgent(Agent agent)
+	{
+		if (agent == null || !agent.IsActive())
+		{
+			return;
+		}
+		ActiveAgentsByIndex[agent.Index] = agent;
+		if (!agent.IsAIControlled || agent.IsMainAgent)
+		{
+			return;
+		}
+		if (agent.HasMount)
+		{
+			CavalryAgentIndices.Add(agent.Index);
+			TwoHandedShieldAgentIndices.Remove(agent.Index);
+		}
+		else
+		{
+			CavalryAgentIndices.Remove(agent.Index);
+		}
+		if (HasRelevantWeapons(agent))
+		{
+			WeaponRelevantAgentIndices.Add(agent.Index);
+		}
+		else
+		{
+			WeaponRelevantAgentIndices.Remove(agent.Index);
+		}
+		bool flag = TwoHandedShieldAgentIndices.Contains(agent.Index);
+		if (!agent.HasMount && HasTwoHandedShieldKit(agent))
+		{
+			TwoHandedShieldAgentIndices.Add(agent.Index);
+			if (!flag)
+			{
+				DiagnosticLog.AgentEvent("MARK_TARGET", base.Mission, agent, "two-handed-shield target added");
+			}
+		}
+		else
+		{
+			TwoHandedShieldAgentIndices.Remove(agent.Index);
+			if (flag)
+			{
+				DiagnosticLog.AgentEvent("MARK_TARGET", base.Mission, agent, "two-handed-shield target removed");
+			}
+		}
+	}
 
-                    if (!WeaponRelevantAgentIndices.Contains(agent.Index) && HasRelevantWeapons(agent))
-                        WeaponRelevantAgentIndices.Add(agent.Index);
+	private void CleanDeadAgents(Mission mission)
+	{
+		try
+		{
+			WeaponRelevantAgentIndices.RemoveWhere((int idx) =>
+			{
+				Agent val = mission.FindAgentWithIndex(idx);
+				return val == null || !val.IsActive();
+			});
+			TwoHandedShieldAgentIndices.RemoveWhere((int idx) =>
+			{
+				Agent val = mission.FindAgentWithIndex(idx);
+				return val == null || !val.IsActive() || val.HasMount || !val.IsAIControlled || val.IsMainAgent;
+			});
+			CavalryAgentIndices.RemoveWhere((int idx) =>
+			{
+				Agent val = mission.FindAgentWithIndex(idx);
+				return val == null || !val.IsActive() || !val.HasMount;
+			});
+			List<int> list = new List<int>();
+			foreach (KeyValuePair<int, Agent> item in ActiveAgentsByIndex)
+			{
+				Agent value = item.Value;
+				if (value == null || !value.IsActive())
+				{
+					list.Add(item.Key);
+				}
+			}
+			foreach (int item2 in list)
+			{
+				ActiveAgentsByIndex.Remove(item2);
+			}
+		}
+		catch (Exception ex)
+		{
+			Debug.Print("[SoldierBehaviorTweaks] CleanDeadAgents error: " + ex.Message, 0, (DebugColor)12, 17592186044416uL);
+			DiagnosticLog.Exception("MARK_CLEAN", ex);
+		}
+	}
 
-                    if (!CavalryAgentIndices.Contains(agent.Index) && agent.HasMount)
-                        CavalryAgentIndices.Add(agent.Index);
-                }
+	private void RefreshBannerBearerFormations(Mission mission)
+	{
+		try
+		{
+			BannerBearerFormations.Clear();
+			SoldierBehaviorTweaksSettings? instance = GlobalSettings<SoldierBehaviorTweaksSettings>.Instance;
+			if (instance == null || !instance.EnableBannerBearerDefense)
+			{
+				return;
+			}
+			BannerBearerLogic missionBehavior = mission.GetMissionBehavior<BannerBearerLogic>();
+			if (missionBehavior == null)
+			{
+				return;
+			}
+			foreach (Team item in (List<Team>)(object)mission.Teams)
+			{
+				if (item == null || (instance.FriendOnlyBannerBearer && !item.IsPlayerAlly))
+				{
+					continue;
+				}
+				foreach (Formation item2 in (List<Formation>)(object)item.FormationsIncludingSpecialAndEmpty)
+				{
+					if (item2 != null && item2.CountOfUnits > 0)
+					{
+						List<Agent> formationBannerBearers = missionBehavior.GetFormationBannerBearers(item2);
+						if (formationBannerBearers != null && formationBannerBearers.Count > 0)
+						{
+							BannerBearerFormations.Add(item2);
+						}
+					}
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			Debug.Print("[SoldierBehaviorTweaks] RefreshBannerBearerFormations error: " + ex.Message, 0, (DebugColor)12, 17592186044416uL);
+			DiagnosticLog.Exception("MARK_BANNER", ex);
+		}
+	}
 
-                RefreshBannerBearerFormations(mission);
+	public void QueueBannerRefresh(Formation? formation)
+	{
+		Mission mission = base.Mission;
+		if (mission != null && formation != null)
+		{
+			RefreshBannerBearerFormations(mission);
+		}
+	}
 
-                _cleanupCounter++;
-                if (_cleanupCounter % 2 == 0)
-                    CleanDeadAgents(mission);
-            }
-            catch (Exception ex)
-            {
-                Debug.Print("[SoldierBehaviorTweaks] IncrementalScan error: " + ex.Message);
-            }
-        }
+	private void EnsureBannerLogicEvents(Mission mission)
+	{
+		BannerBearerLogic missionBehavior = mission.GetMissionBehavior<BannerBearerLogic>();
+		if (missionBehavior != null && _subscribedBannerLogic != missionBehavior)
+		{
+			if (_subscribedBannerLogic != null)
+			{
+				_subscribedBannerLogic.OnBannerBearersUpdated -= QueueBannerRefresh;
+				_subscribedBannerLogic.OnBannerBearerAgentUpdated -= OnBannerBearerAgentUpdated;
+			}
+			_subscribedBannerLogic = missionBehavior;
+			missionBehavior.OnBannerBearersUpdated += QueueBannerRefresh;
+			missionBehavior.OnBannerBearerAgentUpdated += OnBannerBearerAgentUpdated;
+		}
+	}
 
-        private void CleanDeadAgents(Mission mission)
-        {
-            try
-            {
-                WeaponRelevantAgentIndices.RemoveWhere(idx =>
-                {
-                    Agent agent = mission.FindAgentWithIndex(idx);
-                    return agent == null || !agent.IsActive();
-                });
+	private void OnBannerBearerAgentUpdated(Agent agent, bool willBecomeBannerBearer)
+	{
+		if (agent != null)
+		{
+			QueueBannerRefresh(agent.Formation);
+		}
+	}
 
-                CavalryAgentIndices.RemoveWhere(idx =>
-                {
-                    Agent agent = mission.FindAgentWithIndex(idx);
-                    return agent == null || !agent.IsActive() || !agent.HasMount;
-                });
+	private static bool HasRelevantWeapons(Agent agent)
+	{
+		//IL_000f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0055: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0057: Invalid comparison between Unknown and I4
+		//IL_0013: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0014: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0019: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0051: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0053: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0054: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0023: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0034: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0045: Unknown result type (might be due to invalid IL or missing references)
+		try
+		{
+			MissionEquipment equipment = agent.Equipment;
+			if (equipment == null)
+			{
+				return false;
+			}
+			for (EquipmentIndex val = EquipmentIndex.Weapon0; (int)val <= 3; val = (EquipmentIndex)(val + 1))
+			{
+				MissionWeapon weapon = equipment[val];
+				if (!weapon.IsEmpty)
+				{
+					if (HasAnyUsageClass(weapon, ThrowClasses))
+					{
+						return true;
+					}
+					if (HasAnyUsageClass(weapon, TwoHandedClasses))
+					{
+						return true;
+					}
+					if (IsThrustOnlyPolearm(weapon))
+					{
+						return true;
+					}
+				}
+			}
+		}
+		catch
+		{
+		}
+		return false;
+	}
 
-                List<int> deadAgentKeys = new();
-                foreach (KeyValuePair<int, Agent> pair in ActiveAgentsByIndex)
-                {
-                    Agent agent = pair.Value;
-                    if (agent == null || !agent.IsActive())
-                        deadAgentKeys.Add(pair.Key);
-                }
+	private static bool HasTwoHandedShieldKit(Agent agent)
+	{
+		//IL_0019: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0089: Unknown result type (might be due to invalid IL or missing references)
+		//IL_008c: Invalid comparison between Unknown and I4
+		//IL_001e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0020: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0025: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0083: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0086: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0087: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0030: Unknown result type (might be due to invalid IL or missing references)
+		//IL_003c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0065: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0073: Unknown result type (might be due to invalid IL or missing references)
+		try
+		{
+			MissionEquipment equipment = agent.Equipment;
+			if (equipment == null)
+			{
+				return false;
+			}
+			bool flag = false;
+			bool flag2 = false;
+			bool flag3 = false;
+			for (EquipmentIndex val = EquipmentIndex.Weapon0; (int)val <= 3; val = (EquipmentIndex)(val + 1))
+			{
+				MissionWeapon weapon = equipment[val];
+				if (!weapon.IsEmpty)
+				{
+					bool flag4 = HasAnyUsageClass(weapon, ShieldClasses);
+					bool flag5 = HasAnyUsageClass(weapon, RangedClasses);
+					if (HasAnyUsageClass(weapon, TwoHandedClasses))
+					{
+						flag = true;
+					}
+					if (flag4)
+					{
+						flag2 = true;
+					}
+					if (!flag4 && !flag5 && (HasAnyUsageClass(weapon, OneHandedClasses) || HasAnyUsageClass(weapon, ThrowClasses)))
+					{
+						flag3 = true;
+					}
+				}
+			}
+			return flag & flag2 & flag3;
+		}
+		catch
+		{
+			return false;
+		}
+	}
 
-                foreach (int key in deadAgentKeys)
-                    ActiveAgentsByIndex.Remove(key);
-            }
-            catch (Exception ex)
-            {
-                Debug.Print("[SoldierBehaviorTweaks] CleanDeadAgents error: " + ex.Message);
-            }
-        }
+	private static bool HasAnyUsageClass(MissionWeapon weapon, HashSet<WeaponClass> classes)
+	{
+		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0010: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0013: Unknown result type (might be due to invalid IL or missing references)
+		foreach (WeaponClass @class in classes)
+		{
+			if (weapon.HasAnyUsageWithWeaponClass(@class))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 
-        private void RefreshBannerBearerFormations(Mission mission)
-        {
-            try
-            {
-                BannerBearerFormations.Clear();
+	private static bool IsThrustOnlyPolearm(MissionWeapon weapon)
+	{
+		//IL_0011: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0018: Invalid comparison between Unknown and I4
+		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0022: Invalid comparison between Unknown and I4
+		//IL_003f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0046: Invalid comparison between Unknown and I4
+		//IL_0049: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0050: Invalid comparison between Unknown and I4
+		try
+		{
+			bool flag = false;
+			bool flag2 = false;
+			WeaponComponentData weaponComponentDataForUsage = weapon.GetWeaponComponentDataForUsage(0);
+			if (weaponComponentDataForUsage != null && (weaponComponentDataForUsage.WeaponClass == WeaponClass.TwoHandedPolearm || weaponComponentDataForUsage.WeaponClass == WeaponClass.OneHandedPolearm))
+			{
+				flag = true;
+				if (weaponComponentDataForUsage.SwingDamage > 0)
+				{
+					flag2 = true;
+				}
+			}
+			try
+			{
+				WeaponComponentData weaponComponentDataForUsage2 = weapon.GetWeaponComponentDataForUsage(1);
+				if (weaponComponentDataForUsage2 != null && (weaponComponentDataForUsage2.WeaponClass == WeaponClass.TwoHandedPolearm || weaponComponentDataForUsage2.WeaponClass == WeaponClass.OneHandedPolearm))
+				{
+					flag = true;
+					if (weaponComponentDataForUsage2.SwingDamage > 0)
+					{
+						flag2 = true;
+					}
+				}
+			}
+			catch
+			{
+			}
+			return flag && !flag2;
+		}
+		catch
+		{
+			return false;
+		}
+	}
 
-                SoldierBehaviorTweaksSettings? settings = SoldierBehaviorTweaksSettings.Instance;
-                if (settings == null || !settings.EnableBannerBearerDefense)
-                    return;
-
-                BannerBearerLogic bannerLogic = mission.GetMissionBehavior<BannerBearerLogic>();
-                if (bannerLogic == null)
-                    return;
-
-                foreach (Team team in mission.Teams)
-                {
-                    if (team == null || settings.FriendOnlyBannerBearer && !team.IsPlayerAlly)
-                        continue;
-
-                    foreach (Formation formation in team.FormationsIncludingSpecialAndEmpty)
-                    {
-                        if (formation == null || formation.CountOfUnits <= 0)
-                            continue;
-
-                        List<Agent> bearers = bannerLogic.GetFormationBannerBearers(formation);
-                        if (bearers != null && bearers.Count > 0)
-                            BannerBearerFormations.Add(formation);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Debug.Print("[SoldierBehaviorTweaks] RefreshBannerBearerFormations error: " + ex.Message);
-            }
-        }
-
-        public void QueueBannerRefresh(Formation? formation)
-        {
-            Mission mission = Mission;
-            if (mission == null || formation == null)
-                return;
-
-            RefreshBannerBearerFormations(mission);
-        }
-
-        private void EnsureBannerLogicEvents(Mission mission)
-        {
-            BannerBearerLogic bannerLogic = mission.GetMissionBehavior<BannerBearerLogic>();
-            if (bannerLogic == null || ReferenceEquals(_subscribedBannerLogic, bannerLogic))
-                return;
-
-            if (_subscribedBannerLogic != null)
-            {
-                _subscribedBannerLogic.OnBannerBearersUpdated -= QueueBannerRefresh;
-                _subscribedBannerLogic.OnBannerBearerAgentUpdated -= OnBannerBearerAgentUpdated;
-            }
-
-            _subscribedBannerLogic = bannerLogic;
-            bannerLogic.OnBannerBearersUpdated += QueueBannerRefresh;
-            bannerLogic.OnBannerBearerAgentUpdated += OnBannerBearerAgentUpdated;
-        }
-
-        private void OnBannerBearerAgentUpdated(Agent agent, bool willBecomeBannerBearer)
-        {
-            if (agent == null)
-                return;
-
-            QueueBannerRefresh(agent.Formation);
-        }
-
-        private static bool HasRelevantWeapons(Agent agent)
-        {
-            try
-            {
-                MissionEquipment equipment = agent.Equipment;
-                if (equipment == null)
-                    return false;
-
-                for (EquipmentIndex i = EquipmentIndex.WeaponItemBeginSlot; i <= EquipmentIndex.Weapon3; i++)
-                {
-                    MissionWeapon weapon = equipment[i];
-                    if (weapon.IsEmpty)
-                        continue;
-
-                    foreach (WeaponClass weaponClass in ThrowClasses)
-                    {
-                        if (weapon.HasAnyUsageWithWeaponClass(weaponClass))
-                            return true;
-                    }
-
-                    foreach (WeaponClass weaponClass in TwoHandedClasses)
-                    {
-                        if (weapon.HasAnyUsageWithWeaponClass(weaponClass))
-                            return true;
-                    }
-
-                    if (IsThrustOnlyPolearm(weapon))
-                        return true;
-                }
-            }
-            catch
-            {
-            }
-
-            return false;
-        }
-
-        private static bool IsThrustOnlyPolearm(MissionWeapon weapon)
-        {
-            try
-            {
-                bool hasPolearmClass = false;
-                bool hasSwingDamage = false;
-
-                WeaponComponentData firstUsage = weapon.GetWeaponComponentDataForUsage(0);
-                if (firstUsage != null
-                    && (firstUsage.WeaponClass == WeaponClass.TwoHandedPolearm
-                        || firstUsage.WeaponClass == WeaponClass.OneHandedPolearm))
-                {
-                    hasPolearmClass = true;
-                    if (firstUsage.SwingDamage > 0)
-                        hasSwingDamage = true;
-                }
-
-                try
-                {
-                    WeaponComponentData secondUsage = weapon.GetWeaponComponentDataForUsage(1);
-                    if (secondUsage != null
-                        && (secondUsage.WeaponClass == WeaponClass.TwoHandedPolearm
-                            || secondUsage.WeaponClass == WeaponClass.OneHandedPolearm))
-                    {
-                        hasPolearmClass = true;
-                        if (secondUsage.SwingDamage > 0)
-                            hasSwingDamage = true;
-                    }
-                }
-                catch
-                {
-                }
-
-                return hasPolearmClass && !hasSwingDamage;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        public override void OnRemoveBehavior()
-        {
-            if (_subscribedBannerLogic != null)
-            {
-                _subscribedBannerLogic.OnBannerBearersUpdated -= QueueBannerRefresh;
-                _subscribedBannerLogic.OnBannerBearerAgentUpdated -= OnBannerBearerAgentUpdated;
-                _subscribedBannerLogic = null;
-            }
-
-            ActiveAgentsByIndex.Clear();
-            WeaponRelevantAgentIndices.Clear();
-            CavalryAgentIndices.Clear();
-            BannerBearerFormations.Clear();
-            _initialized = false;
-            base.OnRemoveBehavior();
-        }
-    }
+	public override void OnRemoveBehavior()
+	{
+		if (_subscribedBannerLogic != null)
+		{
+			_subscribedBannerLogic.OnBannerBearersUpdated -= QueueBannerRefresh;
+			_subscribedBannerLogic.OnBannerBearerAgentUpdated -= OnBannerBearerAgentUpdated;
+			_subscribedBannerLogic = null;
+		}
+		ActiveAgentsByIndex.Clear();
+		WeaponRelevantAgentIndices.Clear();
+		TwoHandedShieldAgentIndices.Clear();
+		CavalryAgentIndices.Clear();
+		BannerBearerFormations.Clear();
+		_initialized = false;
+		base.OnRemoveBehavior();
+	}
 }

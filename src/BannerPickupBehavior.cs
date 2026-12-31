@@ -1,272 +1,434 @@
 using System;
 using System.Collections.Generic;
+using MCM.Abstractions.Base.Global;
 using TaleWorlds.Core;
 using TaleWorlds.Engine;
 using TaleWorlds.Library;
 using TaleWorlds.MountAndBlade;
 using TaleWorlds.MountAndBlade.ComponentInterfaces;
 
-namespace SoldierBehaviorTweaks
+namespace SoldierBehaviorTweaks;
+
+public class BannerPickupBehavior : MissionBehavior
 {
-    /// <summary>
-    /// 扩展原生旗帜搜索逻辑：当编队旗帜掉得太远，原版短距离搜索无法覆盖时，
-    /// 指派附近同编队士兵前往回收旗帜。
-    /// </summary>
-    public class BannerPickupBehavior : MissionBehavior
-    {
-        public override MissionBehaviorType BehaviorType => MissionBehaviorType.Other;
+	private const float CheckInterval = 0.75f;
 
-        private const float CheckInterval = 0.75f;
-        private const float SearchRadius = 35f;
-        private const float PickupRadius = 2.2f;
-        private const float SearcherReassignRadius = 6f;
+	private const float SearchRadius = 35f;
 
-        private readonly Dictionary<UIntPtr, int> _assignedAgentByBanner = new();
-        private float _elapsed;
-        private bool? _conflictModDetected;
+	private const float PickupRadius = 2.2f;
 
-        public override void OnMissionTick(float dt)
-        {
-            var mission = Mission;
-            if (mission == null || mission.MissionEnded || !mission.IsLoadingFinished) return;
+	private const float SearcherReassignRadius = 6f;
 
-            _elapsed += dt;
-            if (_elapsed < CheckInterval) return;
-            _elapsed = 0f;
+	private readonly Dictionary<UIntPtr, int> _assignedAgentByBanner = new Dictionary<UIntPtr, int>();
 
-            SoldierBehaviorTweaksSettings? settings = SoldierBehaviorTweaksSettings.Instance;
-            if (settings != null && !settings.EnableBannerPickup) return;
+	private float _elapsed;
 
-            if (settings != null && settings.ConflictStrategy == ConflictStrategy.Yield)
-            {
-                if (!_conflictModDetected.HasValue)
-                    _conflictModDetected = MissionBehaviorHelper.IsConflictModActive(mission);
-                if (_conflictModDetected.Value) return;
-            }
+	private bool? _conflictModDetected;
 
-            BannerBearerLogic? bannerLogic = mission.GetMissionBehavior<BannerBearerLogic>();
-            if (bannerLogic == null) return;
+	public override MissionBehaviorType BehaviorType => MissionBehaviorType.Other;
 
-            AgentMarkingSystem? marking = mission.GetMissionBehavior<AgentMarkingSystem>();
-            if (marking == null) return;
+	public override void OnMissionTick(float dt)
+	{
+		//IL_01b5: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01ba: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01be: Unknown result type (might be due to invalid IL or missing references)
+		//IL_01c3: Unknown result type (might be due to invalid IL or missing references)
+		//IL_022b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0230: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0234: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0239: Unknown result type (might be due to invalid IL or missing references)
+		//IL_023d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0207: Unknown result type (might be due to invalid IL or missing references)
+		Mission mission = base.Mission;
+		if (mission == null)
+		{
+			return;
+		}
+		if (mission.MissionEnded)
+		{
+			ReleaseAllSearchers(mission);
+		}
+		else
+		{
+			if (!mission.IsLoadingFinished)
+			{
+				return;
+			}
+			SoldierBehaviorTweaksSettings? instance = GlobalSettings<SoldierBehaviorTweaksSettings>.Instance;
+			if (instance != null && !instance.EnableBannerPickup)
+			{
+				ReleaseAllSearchers(mission);
+				return;
+			}
+			_elapsed += dt;
+			if (_elapsed < 0.75f)
+			{
+				return;
+			}
+			_elapsed = 0f;
+			if (instance != null && instance.ConflictStrategy == ConflictStrategy.Yield)
+			{
+				if (!_conflictModDetected.HasValue)
+				{
+					_conflictModDetected = MissionBehaviorHelper.IsConflictModActive(mission);
+				}
+				if (_conflictModDetected.Value)
+				{
+					ReleaseAllSearchers(mission);
+					return;
+				}
+			}
+			BannerBearerLogic missionBehavior = mission.GetMissionBehavior<BannerBearerLogic>();
+			if (missionBehavior == null)
+			{
+				ReleaseAllSearchers(mission);
+				return;
+			}
+			AgentMarkingSystem missionBehavior2 = mission.GetMissionBehavior<AgentMarkingSystem>();
+			if (missionBehavior2 != null)
+			{
+				try
+				{
+					PruneAssignments(mission, missionBehavior2);
+					List<SpawnedItemEntity> list = new List<SpawnedItemEntity>();
+					foreach (MissionObject item in (List<MissionObject>)(object)mission.ActiveMissionObjects)
+					{
+						SpawnedItemEntity? val = item as SpawnedItemEntity;
+						if (val != null && !val.IsRemoved && !((MissionObject)val).IsDisabled && !((UsableMissionObject)val).IsDeactivated && val.IsBanner())
+						{
+							list.Add(val);
+						}
+					}
+					HashSet<UIntPtr> hashSet = new HashSet<UIntPtr>();
+					foreach (SpawnedItemEntity item2 in list)
+					{
+						if (!mission.MissionEnded && item2 != null && !item2.IsRemoved && !((MissionObject)item2).IsDisabled && !((UsableMissionObject)item2).IsDeactivated && TryGetBannerEntity(item2, out var bannerEntity))
+						{
+							UIntPtr pointer = bannerEntity.Pointer;
+							hashSet.Add(pointer);
+							Vec3 val2 = bannerEntity.GlobalPosition;
+							Vec2 asVec = val2.AsVec2;
+							Formation formationFromBanner = missionBehavior.GetFormationFromBanner(item2);
+							if (!IsEligibleFormation(formationFromBanner, instance) || !missionBehavior.IsFormationBanner(formationFromBanner, item2))
+							{
+								ReleaseAssignedSearcher(mission, pointer);
+							}
+							else
+							{
+								Agent? val3 = GetAssignedSearcher(pointer, formationFromBanner, mission, missionBehavior2);
+								if (val3 == null)
+								{
+									val3 = FindBestSearcher(formationFromBanner, asVec, missionBehavior2);
+									if (val3 == null)
+									{
+										continue;
+									}
+									_assignedAgentByBanner[pointer] = val3.Index;
+								}
+								val2 = val3.Position;
+								Vec2 asVec2 = val2.AsVec2;
+								float num = asVec2.Distance(asVec);
+								if (num <= 2.2f)
+								{
+									TryPickUpBanner(val3, mission, item2, pointer);
+								}
+								else if (num <= 41f)
+								{
+									SendSearcherToBanner(val3, mission, item2);
+								}
+								else
+								{
+									ReleaseSearcher(val3, pointer);
+								}
+							}
+						}
+					}
+					ReleaseAssignmentsForMissingBanners(mission, hashSet);
+					return;
+				}
+				catch (Exception ex)
+				{
+					Debug.Print("[SoldierBehaviorTweaks] BannerPickupBehavior tick error: " + ex.Message, 0, (DebugColor)12, 17592186044416uL);
+					return;
+				}
+			}
+			ReleaseAllSearchers(mission);
+		}
+	}
 
-            try
-            {
-                PruneAssignments(marking);
+	private static bool IsEligibleFormation(Formation? formation, SoldierBehaviorTweaksSettings? settings)
+	{
+		if (formation == null || formation.CountOfUnits <= 0)
+		{
+			return false;
+		}
+		Team team = formation.Team;
+		if (team == null)
+		{
+			return false;
+		}
+		if ((settings == null || settings.FriendOnlyBannerPickup) && !team.IsPlayerTeam && !team.IsPlayerAlly)
+		{
+			return false;
+		}
+		if ((team.IsPlayerTeam || team.IsPlayerAlly) && formation.IsAIControlled)
+		{
+			return false;
+		}
+		return true;
+	}
 
-                // 原版拾取旗帜会同步移除地面对象，先复制候选列表再执行拾取。
-                var banners = new List<SpawnedItemEntity>();
-                foreach (MissionObject missionObject in mission.ActiveMissionObjects)
-                {
-                    if (missionObject is not SpawnedItemEntity spawnedItem) continue;
-                    if (spawnedItem.IsRemoved || spawnedItem.IsDisabled || spawnedItem.IsDeactivated) continue;
-                    if (!spawnedItem.IsBanner()) continue;
-                    banners.Add(spawnedItem);
-                }
+	private void PruneAssignments(Mission mission, AgentMarkingSystem marking)
+	{
+		List<KeyValuePair<UIntPtr, int>> list = new List<KeyValuePair<UIntPtr, int>>();
+		foreach (KeyValuePair<UIntPtr, int> item in _assignedAgentByBanner)
+		{
+			if (!marking.ActiveAgentsByIndex.TryGetValue(item.Value, out Agent value) || value == null || !value.IsActive())
+			{
+				list.Add(item);
+			}
+		}
+		foreach (KeyValuePair<UIntPtr, int> item2 in list)
+		{
+			Agent searcher = mission.FindAgentWithIndex(item2.Value);
+			ReleaseSearcher(searcher, item2.Key);
+		}
+	}
 
-                foreach (SpawnedItemEntity spawnedItem in banners)
-                {
-                    if (mission.MissionEnded || spawnedItem == null
-                        || spawnedItem.IsRemoved || spawnedItem.IsDisabled || spawnedItem.IsDeactivated)
-                    {
-                        continue;
-                    }
+	private Agent? GetAssignedSearcher(UIntPtr bannerKey, Formation formation, Mission mission, AgentMarkingSystem marking)
+	{
+		if (!_assignedAgentByBanner.TryGetValue(bannerKey, out var value))
+		{
+			return null;
+		}
+		if (!marking.ActiveAgentsByIndex.TryGetValue(value, out Agent value2))
+		{
+			ReleaseSearcher(mission.FindAgentWithIndex(value), bannerKey);
+			return null;
+		}
+		if (!IsEligibleSearcher(value2, formation))
+		{
+			ReleaseSearcher(value2, bannerKey);
+			return null;
+		}
+		return value2;
+	}
 
-                    Formation formation = bannerLogic.GetFormationFromBanner(spawnedItem);
-                    if (!IsEligibleFormation(formation, settings)) continue;
-                    if (!bannerLogic.IsFormationBanner(formation, spawnedItem)) continue;
+	private static bool TryGetBannerEntity(SpawnedItemEntity spawnedItem, out WeakGameEntity bannerEntity)
+	{
+		//IL_0002: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
+		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0020: Unknown result type (might be due to invalid IL or missing references)
+		bannerEntity = ((ScriptComponentBehavior)spawnedItem).GameEntity;
+		if (!bannerEntity.IsValid)
+		{
+			bannerEntity = ((UsableMissionObject)spawnedItem).GameEntityWithWorldPosition.GameEntity;
+		}
+		return bannerEntity.IsValid;
+	}
 
-                    WeakGameEntity bannerEntity = spawnedItem.GameEntity;
-                    if (!bannerEntity.IsValid)
-                        bannerEntity = spawnedItem.GameEntityWithWorldPosition.GameEntity;
-                    if (!bannerEntity.IsValid)
-                        continue;
+	private void ReleaseAssignedSearcher(Mission? mission, UIntPtr bannerKey)
+	{
+		if (_assignedAgentByBanner.TryGetValue(bannerKey, out var value))
+		{
+			Agent? searcher = mission?.FindAgentWithIndex(value);
+			ReleaseSearcher(searcher, bannerKey);
+		}
+	}
 
-                    UIntPtr bannerKey = bannerEntity.Pointer;
-                    Vec2 bannerPosition = bannerEntity.GlobalPosition.AsVec2;
+	private void ReleaseAssignmentsForMissingBanners(Mission mission, HashSet<UIntPtr> activeBannerKeys)
+	{
+		List<UIntPtr> list = new List<UIntPtr>();
+		foreach (UIntPtr key in _assignedAgentByBanner.Keys)
+		{
+			if (!activeBannerKeys.Contains(key))
+			{
+				list.Add(key);
+			}
+		}
+		foreach (UIntPtr item in list)
+		{
+			ReleaseAssignedSearcher(mission, item);
+		}
+	}
 
-                    Agent? searcher = GetAssignedSearcher(bannerKey, formation, marking);
-                    if (searcher == null)
-                    {
-                        searcher = FindBestSearcher(formation, bannerPosition, marking);
-                        if (searcher == null) continue;
-                        _assignedAgentByBanner[bannerKey] = searcher.Index;
-                    }
+	private static Agent? FindBestSearcher(Formation formation, Vec2 bannerPosition, AgentMarkingSystem marking)
+	{
+		//IL_003e: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0043: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0047: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004c: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0050: Unknown result type (might be due to invalid IL or missing references)
+		Agent? val = null;
+		int num = 0;
+		float num2 = 35f;
+		BattleBannerBearersModel battleBannerBearersModel = MissionGameModels.Current.BattleBannerBearersModel;
+		foreach (Agent value in marking.ActiveAgentsByIndex.Values)
+		{
+			if (!IsEligibleSearcher(value, formation))
+			{
+				continue;
+			}
+			Vec3 position = value.Position;
+			Vec2 asVec = position.AsVec2;
+			float num3 = asVec.Distance(bannerPosition);
+			if (!(num3 > 35f))
+			{
+				int agentBannerBearingPriority = battleBannerBearersModel.GetAgentBannerBearingPriority(value);
+				if (agentBannerBearingPriority > 0 && (val == null || agentBannerBearingPriority > num || (agentBannerBearingPriority == num && num3 < num2)))
+				{
+					val = value;
+					num = agentBannerBearingPriority;
+					num2 = num3;
+				}
+			}
+		}
+		return val;
+	}
 
-                    float distance = searcher.Position.AsVec2.Distance(bannerPosition);
-                    if (distance <= PickupRadius)
-                    {
-                        TryPickUpBanner(searcher, mission, spawnedItem, bannerKey);
-                    }
-                    else if (distance <= SearchRadius + SearcherReassignRadius)
-                    {
-                        SendSearcherToBanner(searcher, mission, spawnedItem);
-                    }
-                    else
-                    {
-                        ReleaseSearcher(searcher, bannerKey);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Debug.Print($"[SoldierBehaviorTweaks] BannerPickupBehavior tick error: {ex.Message}");
-            }
-        }
+	private static bool IsEligibleSearcher(Agent? agent, Formation formation)
+	{
+		if (formation == null || formation.Team == null || formation.Team.Mission == null)
+		{
+			return false;
+		}
+		if (agent == null || !agent.IsActive())
+		{
+			return false;
+		}
+		if (agent.Mission != formation.Team.Mission)
+		{
+			return false;
+		}
+		if (agent.Formation != formation)
+		{
+			return false;
+		}
+		if (!agent.IsAIControlled || agent.IsMainAgent)
+		{
+			return false;
+		}
+		if (agent.Banner != null)
+		{
+			return false;
+		}
+		BattleBannerBearersModel battleBannerBearersModel = MissionGameModels.Current.BattleBannerBearersModel;
+		if (battleBannerBearersModel.CanAgentPickUpAnyBanner(agent))
+		{
+			return battleBannerBearersModel.CanAgentBecomeBannerBearer(agent);
+		}
+		return false;
+	}
 
-        private static bool IsEligibleFormation(Formation? formation, SoldierBehaviorTweaksSettings? settings)
-        {
-            if (formation == null || formation.CountOfUnits <= 0) return false;
+	private static void SendSearcherToBanner(Agent searcher, Mission mission, SpawnedItemEntity spawnedItem)
+	{
+		//IL_0033: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0038: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0048: Unknown result type (might be due to invalid IL or missing references)
+		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005a: Unknown result type (might be due to invalid IL or missing references)
+		//IL_005f: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0068: Unknown result type (might be due to invalid IL or missing references)
+		//IL_0069: Unknown result type (might be due to invalid IL or missing references)
+		if (!mission.MissionEnded && searcher.IsActive() && searcher.Mission == mission && !spawnedItem.IsRemoved && !((MissionObject)spawnedItem).IsDisabled && !((UsableMissionObject)spawnedItem).IsDeactivated)
+		{
+			WeakGameEntity gameEntity = ((ScriptComponentBehavior)spawnedItem).GameEntity;
+			if (!gameEntity.IsValid)
+			{
+				gameEntity = ((UsableMissionObject)spawnedItem).GameEntityWithWorldPosition.GameEntity;
+			}
+			if (gameEntity.IsValid)
+			{
+				Vec3 globalPosition = gameEntity.GlobalPosition;
+				WorldPosition val = new WorldPosition(mission.Scene, globalPosition);
+				searcher.SetScriptedPosition(ref val, false, AIScriptedFrameFlags.GoToPosition);
+			}
+		}
+	}
 
-            Team? team = formation.Team;
-            if (team == null) return false;
+	private void TryPickUpBanner(Agent searcher, Mission mission, SpawnedItemEntity spawnedItem, UIntPtr bannerKey)
+	{
+		try
+		{
+			if (mission.MissionEnded || !searcher.IsActive() || searcher.Mission != mission || searcher.Formation == null || spawnedItem.IsRemoved || ((MissionObject)spawnedItem).IsDisabled || ((UsableMissionObject)spawnedItem).IsDeactivated)
+			{
+				ReleaseSearcher(searcher, bannerKey);
+			}
+			else if (searcher.CanQuickPickUp(spawnedItem))
+			{
+				try
+				{
+					bool flag = default;
+					searcher.OnItemPickup(spawnedItem, EquipmentIndex.ExtraWeaponSlot, out flag);
+					mission.GetMissionBehavior<AgentMarkingSystem>()?.QueueBannerRefresh(searcher.Formation);
+					return;
+				}
+				finally
+				{
+					ReleaseSearcher(searcher, bannerKey);
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			Debug.Print("[SoldierBehaviorTweaks] Banner pickup error: " + ex.Message, 0, (DebugColor)12, 17592186044416uL);
+		}
+	}
 
-            bool friendOnly = settings == null || settings.FriendOnlyBannerPickup;
-            if (friendOnly && !team.IsPlayerTeam && !team.IsPlayerAlly) return false;
+	private void ReleaseSearcher(Agent? searcher, UIntPtr bannerKey)
+	{
+		try
+		{
+			if (searcher != null && searcher.IsActive())
+			{
+				searcher.DisableScriptedMovement();
+			}
+		}
+		catch
+		{
+		}
+		_assignedAgentByBanner.Remove(bannerKey);
+	}
 
-            // F6 委派后的玩家侧编队是此前队长分配崩溃的来源。
-            // 这里避免脚本补捡，原版仍可自行拾取近处旗帜。
-            if ((team.IsPlayerTeam || team.IsPlayerAlly) && formation.IsAIControlled) return false;
+	private void ReleaseAllSearchers(Mission? mission)
+	{
+		HashSet<int> hashSet = new HashSet<int>(_assignedAgentByBanner.Values);
+		try
+		{
+			foreach (int item in hashSet)
+			{
+				try
+				{
+					Agent? val = mission?.FindAgentWithIndex(item);
+					if (val != null && val.IsActive())
+					{
+						val.DisableScriptedMovement();
+					}
+				}
+				catch (Exception ex)
+				{
+					Debug.Print("[SoldierBehaviorTweaks] Searcher release error: " + ex.Message, 0, (DebugColor)12, 17592186044416uL);
+				}
+			}
+		}
+		finally
+		{
+			_assignedAgentByBanner.Clear();
+		}
+	}
 
-            return true;
-        }
+	public override void OnRemoveBehavior()
+	{
+		ReleaseAllSearchers(base.Mission);
+		_conflictModDetected = null;
+		base.OnRemoveBehavior();
+	}
 
-        private void PruneAssignments(AgentMarkingSystem marking)
-        {
-            var dead = new List<UIntPtr>();
-            foreach (var kv in _assignedAgentByBanner)
-            {
-                if (!marking.ActiveAgentsByIndex.TryGetValue(kv.Value, out Agent? agent)
-                    || agent == null
-                    || !agent.IsActive())
-                {
-                    dead.Add(kv.Key);
-                }
-            }
-
-            foreach (UIntPtr key in dead)
-                _assignedAgentByBanner.Remove(key);
-        }
-
-        private Agent? GetAssignedSearcher(UIntPtr bannerKey, Formation formation, AgentMarkingSystem marking)
-        {
-            if (!_assignedAgentByBanner.TryGetValue(bannerKey, out int agentIndex))
-                return null;
-
-            if (!marking.ActiveAgentsByIndex.TryGetValue(agentIndex, out Agent? agent))
-            {
-                _assignedAgentByBanner.Remove(bannerKey);
-                return null;
-            }
-
-            if (!IsEligibleSearcher(agent, formation))
-            {
-                ReleaseSearcher(agent, bannerKey);
-                return null;
-            }
-
-            return agent;
-        }
-
-        private static Agent? FindBestSearcher(Formation formation, Vec2 bannerPosition, AgentMarkingSystem marking)
-        {
-            Agent? best = null;
-            int bestPriority = 0;
-            float bestDistance = SearchRadius;
-            BattleBannerBearersModel model = MissionGameModels.Current.BattleBannerBearersModel;
-
-            foreach (Agent agent in marking.ActiveAgentsByIndex.Values)
-            {
-                if (!IsEligibleSearcher(agent, formation)) continue;
-
-                float distance = agent.Position.AsVec2.Distance(bannerPosition);
-                if (distance > SearchRadius) continue;
-
-                int priority = model.GetAgentBannerBearingPriority(agent);
-                if (priority <= 0) continue;
-
-                if (best == null || priority > bestPriority || priority == bestPriority && distance < bestDistance)
-                {
-                    best = agent;
-                    bestPriority = priority;
-                    bestDistance = distance;
-                }
-            }
-
-            return best;
-        }
-
-        private static bool IsEligibleSearcher(Agent? agent, Formation formation)
-        {
-            if (formation == null || formation.Team == null || formation.Team.Mission == null) return false;
-            if (agent == null || !agent.IsActive()) return false;
-            if (agent.Mission != formation.Team.Mission) return false;
-            if (agent.Formation != formation) return false;
-            if (!agent.IsAIControlled || agent.IsMainAgent) return false;
-            if (agent.Banner != null) return false;
-
-            BattleBannerBearersModel model = MissionGameModels.Current.BattleBannerBearersModel;
-            return model.CanAgentPickUpAnyBanner(agent) && model.CanAgentBecomeBannerBearer(agent);
-        }
-
-        private static void SendSearcherToBanner(Agent searcher, Mission mission, SpawnedItemEntity spawnedItem)
-        {
-            if (mission.MissionEnded || !searcher.IsActive() || searcher.Mission != mission
-                || spawnedItem.IsRemoved || spawnedItem.IsDisabled || spawnedItem.IsDeactivated)
-                return;
-
-            WeakGameEntity bannerEntity = spawnedItem.GameEntity;
-            if (!bannerEntity.IsValid)
-                bannerEntity = spawnedItem.GameEntityWithWorldPosition.GameEntity;
-            if (!bannerEntity.IsValid)
-                return;
-
-            Vec3 target = bannerEntity.GlobalPosition;
-            WorldPosition targetPosition = new WorldPosition(mission.Scene, target);
-            searcher.SetScriptedPosition(ref targetPosition, false, Agent.AIScriptedFrameFlags.GoToPosition);
-        }
-
-        private void TryPickUpBanner(Agent searcher, Mission mission, SpawnedItemEntity spawnedItem, UIntPtr bannerKey)
-        {
-            try
-            {
-                if (mission.MissionEnded || !searcher.IsActive() || searcher.Mission != mission
-                    || searcher.Formation == null || spawnedItem.IsRemoved
-                    || spawnedItem.IsDisabled || spawnedItem.IsDeactivated)
-                {
-                    _assignedAgentByBanner.Remove(bannerKey);
-                    return;
-                }
-
-                if (!searcher.CanQuickPickUp(spawnedItem)) return;
-
-                // OnItemPickup 会立即改变原版地面物品集合，之后不再读取旗帜对象。
-                _assignedAgentByBanner.Remove(bannerKey);
-                searcher.OnItemPickup(spawnedItem, EquipmentIndex.ExtraWeaponSlot, out bool _);
-                searcher.DisableScriptedMovement();
-                mission.GetMissionBehavior<AgentMarkingSystem>()?.QueueBannerRefresh(searcher.Formation);
-            }
-            catch (Exception ex)
-            {
-                Debug.Print($"[SoldierBehaviorTweaks] Banner pickup error: {ex.Message}");
-            }
-        }
-        private void ReleaseSearcher(Agent searcher, UIntPtr bannerKey)
-        {
-            try
-            {
-                if (searcher != null && searcher.IsActive())
-                    searcher.DisableScriptedMovement();
-            }
-            catch { }
-
-            _assignedAgentByBanner.Remove(bannerKey);
-        }
-
-        public override void OnRemoveBehavior()
-        {
-            _assignedAgentByBanner.Clear();
-            base.OnRemoveBehavior();
-        }
-    }
+	protected override void OnEndMission()
+	{
+		ReleaseAllSearchers(base.Mission);
+		_conflictModDetected = null;
+		base.OnEndMission();
+	}
 }

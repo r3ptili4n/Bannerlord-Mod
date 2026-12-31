@@ -2,8 +2,8 @@
 <Module xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'
         xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/BUTR/Bannerlord.XmlSchemas/master/SubModule.xsd">
   <Id value="SoldierBehaviorTweaks" />
-  <Name value="部队行为微调" />
-  <Version value="v1.4.8" />
+  <Name value="Soldier Behavior Tweaks" />
+  <Version value="v1.5.7" />
   <DefaultModule value="false" />
   <ModuleCategory value="Singleplayer" />
   <ModuleType value="Community" />
@@ -22,7 +22,7 @@
   </DependedModuleMetadatas>
   <SubModules>
     <SubModule>
-      <Name value="部队行为微调" />
+      <Name value="Soldier Behavior Tweaks" />
       <DLLName value="SoldierBehaviorTweaks.dll" />
       <SubModuleClassType value="SoldierBehaviorTweaks.SubModule" />
       <Tags />
