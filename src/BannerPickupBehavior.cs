@@ -11,7 +11,7 @@ namespace SoldierBehaviorTweaks;
 
 public class BannerPickupBehavior : MissionBehavior
 {
-	private const float CheckInterval = 0.75f;
+	private readonly PeriodicCheck _pickupCheck = new(0.375f, 0.75f);
 
 	private const float SearchRadius = 35f;
 
@@ -19,9 +19,11 @@ public class BannerPickupBehavior : MissionBehavior
 
 	private const float SearcherReassignRadius = 6f;
 
+	private readonly List<SpawnedItemEntity> _droppedBanners = new();
+	private readonly HashSet<UIntPtr> _seenBanners = new();
 	private readonly Dictionary<UIntPtr, int> _assignedAgentByBanner = new Dictionary<UIntPtr, int>();
 
-	private float _elapsed;
+	internal BattleTiming? Timing { get; set; }
 
 	public override MissionBehaviorType BehaviorType => MissionBehaviorType.Other;
 
@@ -58,12 +60,9 @@ public class BannerPickupBehavior : MissionBehavior
 				ReleaseAllSearchers(mission);
 				return;
 			}
-			_elapsed += dt;
-			if (_elapsed < 0.75f)
-			{
+			if (!_pickupCheck.Due(dt))
 				return;
-			}
-			_elapsed = 0f;
+			using var sample = Timing?.Measure(BattleWork.Pickup);
 			BannerBearerLogic missionBehavior = mission.GetMissionBehavior<BannerBearerLogic>();
 			if (missionBehavior == null)
 			{
@@ -76,22 +75,22 @@ public class BannerPickupBehavior : MissionBehavior
 				try
 				{
 					PruneAssignments(mission, missionBehavior2);
-					List<SpawnedItemEntity> list = new List<SpawnedItemEntity>();
+					_droppedBanners.Clear();
+					_seenBanners.Clear();
 					foreach (MissionObject item in (List<MissionObject>)(object)mission.ActiveMissionObjects)
 					{
 						SpawnedItemEntity? val = item as SpawnedItemEntity;
 						if (val != null && !val.IsRemoved && !((MissionObject)val).IsDisabled && !((UsableMissionObject)val).IsDeactivated && val.IsBanner())
 						{
-							list.Add(val);
+							_droppedBanners.Add(val);
 						}
 					}
-					HashSet<UIntPtr> hashSet = new HashSet<UIntPtr>();
-					foreach (SpawnedItemEntity item2 in list)
+					foreach (SpawnedItemEntity item2 in _droppedBanners)
 					{
 						if (!mission.MissionEnded && item2 != null && !item2.IsRemoved && !((MissionObject)item2).IsDisabled && !((UsableMissionObject)item2).IsDeactivated && TryGetBannerEntity(item2, out var bannerEntity))
 						{
 							UIntPtr pointer = bannerEntity.Pointer;
-							hashSet.Add(pointer);
+							_seenBanners.Add(pointer);
 							Vec3 val2 = bannerEntity.GlobalPosition;
 							Vec2 asVec = val2.AsVec2;
 							Formation formationFromBanner = missionBehavior.GetFormationFromBanner(item2);
@@ -129,7 +128,7 @@ public class BannerPickupBehavior : MissionBehavior
 							}
 						}
 					}
-					ReleaseAssignmentsForMissingBanners(mission, hashSet);
+					ReleaseAssignmentsForMissingBanners(mission, _seenBanners);
 					return;
 				}
 				catch (Exception ex)
@@ -166,6 +165,8 @@ public class BannerPickupBehavior : MissionBehavior
 
 	private void PruneAssignments(Mission mission, AgentMarkingSystem marking)
 	{
+		if (_assignedAgentByBanner.Count == 0)
+			return;
 		List<KeyValuePair<UIntPtr, int>> list = new List<KeyValuePair<UIntPtr, int>>();
 		foreach (KeyValuePair<UIntPtr, int> item in _assignedAgentByBanner)
 		{
@@ -225,6 +226,8 @@ public class BannerPickupBehavior : MissionBehavior
 
 	private void ReleaseAssignmentsForMissingBanners(Mission mission, HashSet<UIntPtr> activeBannerKeys)
 	{
+		if (_assignedAgentByBanner.Count == 0)
+			return;
 		List<UIntPtr> list = new List<UIntPtr>();
 		foreach (UIntPtr key in _assignedAgentByBanner.Keys)
 		{
@@ -241,18 +244,17 @@ public class BannerPickupBehavior : MissionBehavior
 
 	private static Agent? FindBestSearcher(Formation formation, Vec2 bannerPosition, AgentMarkingSystem marking)
 	{
-		//IL_003e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0043: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0047: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0050: Unknown result type (might be due to invalid IL or missing references)
 		Agent? val = null;
 		int num = 0;
 		float num2 = 35f;
 		BattleBannerBearersModel battleBannerBearersModel = MissionGameModels.Current.BattleBannerBearersModel;
-		foreach (Agent value in marking.ActiveAgentsByIndex.Values)
+		// GetUnitWithIndex also covers the formation's detached units.
+		int count = formation.CountOfUnits;
+		for (int i = 0; i < count; i++)
 		{
-			if (!IsEligibleSearcher(value, formation))
+			var value = formation.GetUnitWithIndex(i);
+			if (value == null || !marking.ActiveAgentsByIndex.TryGetValue(value.Index, out var marked) ||
+				!ReferenceEquals(marked, value) || !IsEligibleSearcher(value, formation))
 			{
 				continue;
 			}
@@ -408,6 +410,8 @@ public class BannerPickupBehavior : MissionBehavior
 
 	public override void OnRemoveBehavior()
 	{
+		_droppedBanners.Clear();
+		_seenBanners.Clear();
 		ReleaseAllSearchers(base.Mission);
 		base.OnRemoveBehavior();
 	}

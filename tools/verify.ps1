@@ -54,8 +54,9 @@ foreach ($t in $behaviors) {
 }
 $settings = $asm.GetType('SoldierBehaviorTweaks.SoldierBehaviorTweaksSettings',$true)
 $props = @($settings.GetProperties([Reflection.BindingFlags]'Public,Instance,DeclaredOnly') | Where-Object CanWrite)
-Assert-SbtCheck ($props.Count -eq 15) 'MCM settings'
+Assert-SbtCheck ($props.Count -eq 16) 'MCM settings'
 $defaults = [Activator]::CreateInstance($settings,$true)
+Assert-SbtCheck ($defaults.EnablePerformanceStats -eq $false) 'Performance measurements off by default'
 Assert-SbtCheck ($defaults.EnableDiagnosticLogging -eq $false) 'Diagnostics off by default'
 $logType = $asm.GetType('SoldierBehaviorTweaks.DiagnosticLog',$true)
 $logDir = $logType.GetMethod('GetLogDirectory',[Reflection.BindingFlags]'NonPublic,Static').Invoke($null,$null)
@@ -238,6 +239,131 @@ foreach ($name in 'ReadyRanged','ReleaseThrowing','ReleaseRanged','Reload','Read
     Assert-SbtCheck (!$allows.Invoke($null,@($code))) "No weapon write during $name"
 }
 Assert-SbtCheck ($allows.Invoke($null,@([TaleWorlds.MountAndBlade.Agent+ActionCodeType]::Idle))) 'Idle agents can switch'
+# A third usage can turn a thrust-only spear into a swingable one.
+$weaponType = [TaleWorlds.MountAndBlade.MissionWeapon]
+$usageType = [TaleWorlds.Core.WeaponComponentData]
+$usageField = $weaponType.GetField('_weapons',$instanceFlags)
+$usages = [Activator]::CreateInstance($usageField.FieldType)
+$dummyWeapon = [Runtime.Serialization.FormatterServices]::GetUninitializedObject($weaponType)
+$usageField.SetValue($dummyWeapon,$usages)
+$thrustOnly = [SoldierBehaviorTweaks.AgentMarkingSystem].GetMethod('IsThrustOnlyPolearm',$flags)
+Assert-SbtCheck (!$thrustOnly.Invoke($null,@($dummyWeapon))) 'No usages is not a thrust-only polearm'
+foreach ($damage in 0,0,25) {
+    $usage = [Runtime.Serialization.FormatterServices]::GetUninitializedObject($usageType)
+    $usageType.GetField('<WeaponClass>k__BackingField',$instanceFlags).SetValue($usage,[TaleWorlds.Core.WeaponClass]::OneHandedPolearm)
+    $usageType.GetField('<SwingDamage>k__BackingField',$instanceFlags).SetValue($usage,$damage)
+    $usages.Add($usage)
+    Assert-SbtCheck ($thrustOnly.Invoke($null,@($dummyWeapon)) -eq ($damage -eq 0)) "Polearm checks all $($usages.Count) available usage(s)"
+}
+
+# Classify the three observed kits using real managed equipment slots.
+$inspect = [SoldierBehaviorTweaks.AgentMarkingSystem].GetMethod('InspectEquipment',$flags)
+$equipmentType = [TaleWorlds.MountAndBlade.MissionEquipment]
+$equipment = [Runtime.Serialization.FormatterServices]::GetUninitializedObject($equipmentType)
+$slots = [Array]::CreateInstance($weaponType,4)
+$equipmentType.GetField('_weaponSlots',$instanceFlags).SetValue($equipment,$slots)
+$dummyItem = [Runtime.Serialization.FormatterServices]::GetUninitializedObject([TaleWorlds.Core.ItemObject])
+foreach ($third in 'TwoHandedAxe','Javelin','OneHandedPolearm','Bow') {
+    $kit = @('SmallShield','OneHandedAxe',$third,'Javelin')
+    if ($third -eq 'Bow') { $kit[3] = 'OneHandedSword' }
+    for ($i=0; $i -lt 4; $i++) {
+        $slot = [Runtime.Serialization.FormatterServices]::GetUninitializedObject($weaponType)
+        $weaponType.GetField('<Item>k__BackingField',$instanceFlags).SetValue($slot,$dummyItem)
+        $list = [Activator]::CreateInstance($usageField.FieldType)
+        $usage = [Runtime.Serialization.FormatterServices]::GetUninitializedObject($usageType)
+        $usageType.GetField('<WeaponClass>k__BackingField',$instanceFlags).SetValue($usage,[Enum]::Parse([TaleWorlds.Core.WeaponClass],$kit[$i]))
+        $list.Add($usage)
+        $usageField.SetValue($slot,$list)
+        $slots[$i] = $slot
+    }
+    $arguments = @($equipment,$false,$false)
+    $inspect.Invoke($null,$arguments)
+    Assert-SbtCheck ($arguments[1] -eq ($third -ne 'Bow') -and $arguments[2] -eq ($third -eq 'TwoHandedAxe')) "Weapon mark routing for $third kit"
+}
+$slot.CurrentUsageIndex = 7
+$slots[3] = $slot
+$inspect.Invoke($null,$arguments)
+Assert-SbtCheck (!$arguments[1] -and !$arguments[2]) 'An invalid current usage is skipped safely'
+
+# Simulate the actual timers, independent of native mission state.
+function Get-SbtCheckFrames($behavior, $fieldName, [int]$fps, [int]$seconds) {
+    $clock = $behavior.GetType().GetField($fieldName,$instanceFlags).GetValue($behavior)
+    $due = $clock.GetType().GetMethod('Due',$instanceFlags)
+    $delta = @([float](1.0 / $fps))
+    for ($frame=1; $frame -le $fps*$seconds; $frame++) {
+        if ($due.Invoke($clock,$delta)) { $frame }
+    }
+}
+foreach ($fps in 30,60,144) {
+    $scans = @(Get-SbtCheckFrames ([SoldierBehaviorTweaks.AgentMarkingSystem]::new()) '_refresh' $fps 26)
+    Assert-SbtCheck (($scans -join ',') -eq "$($fps*2),$($fps*14),$($fps*26)") "Only one refresh at 2, 14 and 26 seconds at $fps fps"
+    $weapons = @(Get-SbtCheckFrames ([SoldierBehaviorTweaks.AutoMeleeWeaponSwitch]::new()) '_weaponCheck' $fps 15)
+    $pickups = @(Get-SbtCheckFrames ([SoldierBehaviorTweaks.BannerPickupBehavior]::new()) '_pickupCheck' $fps 15)
+    $overlap = @($weapons | Where-Object { $pickups -contains $_ })
+    Assert-SbtCheck ($weapons.Count -eq 20 -and $pickups.Count -eq 20 -and !$overlap.Count) "Staggered pickup and weapon rounds at $fps fps"
+}
+$refresh = [SoldierBehaviorTweaks.AgentMarkingSystem].GetField('_refresh',$instanceFlags).GetValue([SoldierBehaviorTweaks.AgentMarkingSystem]::new())
+$due = $refresh.GetType().GetMethod('Due',$instanceFlags)
+Assert-SbtCheck (!$due.Invoke($refresh,@([float]0)) -and $due.Invoke($refresh,@([float]27)) -and !$due.Invoke($refresh,@([float]0.1))) 'Pause and long frames do not cause a catch-up burst'
+$endMark = [SoldierBehaviorTweaks.AgentMarkingSystem].GetMethod('BatchEnd',$flags)
+$cursor = 0
+$batches = 0
+while ($cursor -lt 1000) {
+    $next = $endMark.Invoke($null,@(1000,$cursor))
+    if ($next -le $cursor -or $next -gt ($cursor + 48)) { throw 'Invalid marking batch' }
+    $cursor = $next
+    $batches++
+}
+Assert-SbtCheck ($cursor -eq 1000 -and $batches -eq 21) '1000 agents refreshed over 21 frames without overshooting'
+
+# Remove the candidates after snapshotting. No native agent lookup is safe or needed here.
+$queue = [SoldierBehaviorTweaks.AutoMeleeWeaponSwitch]::new()
+$queueType = $queue.GetType()
+$begin = $queueType.GetMethod('BeginRound',$instanceFlags)
+$processBatch = $queueType.GetMethod('ProcessBatch',$instanceFlags)
+$marks = [SoldierBehaviorTweaks.AgentMarkingSystem]::new()
+for ($n=0; $n -lt 300; $n++) {
+    [void]$marks.TwoHandedShieldAgentIndices.Add($n)
+    [void]$marks.WeaponRelevantAgentIndices.Add($n)
+}
+$begin.Invoke($queue,@($marks,$defaults))
+$marks.TwoHandedShieldAgentIndices.Clear()
+$marks.WeaponRelevantAgentIndices.Clear()
+$queueList = $queueType.GetField('_candidates',$instanceFlags).GetValue($queue)
+$cursorField = $queueType.GetField('_cursor',$instanceFlags)
+Assert-SbtCheck ($queueList.Count -eq 600) 'Both weapon passes share a stable snapshot'
+foreach ($expected in 128,256,384,512,600) {
+    $processBatch.Invoke($queue,@($null,$marks,$defaults,$normal))
+    Assert-SbtCheck ($cursorField.GetValue($queue) -eq $expected) "Weapon batch advances to $expected and skips removed soldiers"
+}
+Assert-SbtCheck ($queueList.Count -eq 0) 'Weapon snapshot released after the final batch'
+for ($n=0; $n -lt 300; $n++) { [void]$marks.TwoHandedShieldAgentIndices.Add($n) }
+$begin.Invoke($queue,@($marks,$defaults))
+$marks.TwoHandedShieldAgentIndices.Clear()
+$processBatch.Invoke($queue,@($null,$marks,$defaults,$normal))
+$changed = $queueType.GetField('_changedThisRound',$instanceFlags).GetValue($queue)
+for ($n=0; $n -lt 8; $n++) { [void]$changed.Add($n) }
+$processBatch.Invoke($queue,@($null,$marks,$defaults,$normal))
+Assert-SbtCheck ($queueList.Count -eq 0 -and $changed.Count -eq 8 -and $queueType.GetField('_nextCandidate',$instanceFlags).GetValue($queue) -eq 128) 'Eight-switch budget persists across frames and retains the rotation point'
+$begin.Invoke($queue,@($marks,$defaults))
+Assert-SbtCheck ($changed.Count -eq 0) 'A fresh round resets the weapon budget'
+
+$timingType = $asm.GetType('SoldierBehaviorTweaks.BattleTiming',$true)
+$workType = $asm.GetType('SoldierBehaviorTweaks.BattleWork',$true)
+$ctor = $timingType.GetConstructor($instanceFlags,$null,[Type[]]@([bool]),$null)
+$measure = $timingType.GetMethod('Measure',$instanceFlags)
+$summary = $timingType.GetMethod('Summarize',$instanceFlags)
+$timing = $ctor.Invoke(@($false))
+$kind = [Enum]::Parse($workType,'Weapons')
+$measure.Invoke($timing,@($kind)).Dispose()
+Assert-SbtCheck ($null -eq $summary.Invoke($timing,$null)) 'Performance disabled collects no samples'
+$timing = $ctor.Invoke(@($true))
+foreach ($work in [Enum]::GetValues($workType)) { $measure.Invoke($timing,@($work)).Dispose() }
+$measure.Invoke($timing,@($kind)).Dispose()
+$report = $summary.Invoke($timing,$null)
+Assert-SbtCheck ($report -match 'Weapons n=2 avg=.*ms max=.*ms at=' -and ([regex]::Matches($report,' n=')).Count -eq 7) 'Independent performance samples for spawn and the six periodic jobs'
+Assert-SbtCheck ($null -eq $summary.Invoke($timing,$null) -and !$logType::CanWrite) 'Reporting starts a fresh window without enabling diagnostic logs'
+
 # Both uninitialized agents have index zero. Only managed identity and cached marks are used.
 $marks = [SoldierBehaviorTweaks.AgentMarkingSystem]::new()
 $oldAgent = [Runtime.Serialization.FormatterServices]::GetUninitializedObject([TaleWorlds.MountAndBlade.Agent])

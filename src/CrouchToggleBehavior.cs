@@ -33,7 +33,9 @@ public class CrouchToggleBehavior : MissionBehavior
 
 	private bool _crouchBootstrapDone;
 
-	private float _crouchMaintenanceTimer;
+	private readonly PeriodicCheck _maintenance = new(2.09f, 2f);
+
+	internal BattleTiming? Timing { get; set; }
 
 	public override MissionBehaviorType BehaviorType => MissionBehaviorType.Other;
 
@@ -451,16 +453,15 @@ public class CrouchToggleBehavior : MissionBehavior
 	{
 		if (!Mission.IsLoadingFinished || !Mission.IsDeploymentFinished || !IsCombatMission())
 			return;
-		_crouchMaintenanceTimer -= dt;
-		if (_crouchBootstrapDone && _crouchMaintenanceTimer > 0f)
+		if (_crouchBootstrapDone && !_maintenance.Due(dt))
 			return;
 
+		using var sample = Timing?.Measure(BattleWork.Crouch);
 		Team? team = Agent.Main?.Team;
 		if (team == null)
 			return;
 		bool reapply = !_crouchBootstrapDone || strategy == ConflictStrategy.Override;
 		_crouchBootstrapDone = true;
-		_crouchMaintenanceTimer = 2f;
 		if (_ownedCrouches.Count != 0)
 		{
 			foreach (Agent agent in new List<Agent>(_ownedCrouches))
@@ -567,7 +568,6 @@ public class CrouchToggleBehavior : MissionBehavior
 		ClosePopup();
 		_crouchFormations.Clear();
 		_crouchBootstrapDone = false;
-		_crouchMaintenanceTimer = 0f;
 		foreach (Agent agent in new List<Agent>(_ownedCrouches))
 		{
 			try { ReleaseCrouch(agent); }

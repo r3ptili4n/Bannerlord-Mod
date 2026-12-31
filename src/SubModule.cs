@@ -36,13 +36,14 @@ public class SubModule : MBSubModuleBase
 	{
 		base.OnMissionBehaviorInitialize(mission);
 		DiagnosticLog.StartMission(mission, "OnMissionBehaviorInitialize");
-		mission.AddMissionBehavior(new AgentMarkingSystem());
-		mission.AddMissionBehavior(new BannerBearerDefenseGuard());
-		mission.AddMissionBehavior(new BannerPickupBehavior());
-		mission.AddMissionBehavior(new AutoMeleeWeaponSwitch());
+		var timing = new BattleTiming(Settings?.EnablePerformanceStats == true);
+		mission.AddMissionBehavior(new AgentMarkingSystem { Timing = timing });
+		mission.AddMissionBehavior(new BannerBearerDefenseGuard { Timing = timing });
+		mission.AddMissionBehavior(new BannerPickupBehavior { Timing = timing });
+		mission.AddMissionBehavior(new AutoMeleeWeaponSwitch { Timing = timing });
 		// Keep the listener alive so MCM can enable crouching during this battle.
-		mission.AddMissionBehavior(new CrouchToggleBehavior());
-		mission.AddMissionBehavior(new SiegeOptimizationBehavior());
+		mission.AddMissionBehavior(new CrouchToggleBehavior { Timing = timing });
+		mission.AddMissionBehavior(new SiegeOptimizationBehavior { Timing = timing });
 	}
 
 	private static SoldierBehaviorTweaksSettings? Settings

@@ -30,6 +30,8 @@ internal sealed class SoldierBehaviorTweaksSettings : AttributeGlobalSettings<So
 
 	private bool _enableDiagnosticLogging;
 
+	private bool _enablePerformanceStats;
+
 	private bool _enableCrouchToggle = true;
 
 	private bool _enableCrouchedCapsuleTweaker = true;
@@ -257,6 +259,20 @@ internal sealed class SoldierBehaviorTweaksSettings : AttributeGlobalSettings<So
 				_enableSiegeOptimization = value;
 				OnPropertyChanged("EnableSiegeOptimization");
 			}
+		}
+	}
+
+	[SettingPropertyGroup("调试")]
+	[SettingPropertyBool("性能耗时统计", Order = 101, RequireRestart = false, HintText = "默认关闭，可单独开启。每 10 秒汇总各行为的执行次数、平均耗时和峰值。结果写入 %LOCALAPPDATA%\\SoldierBehaviorTweaks\\Logs 的 PERF 行。")]
+	public bool EnablePerformanceStats
+	{
+		get => _enablePerformanceStats;
+		set
+		{
+			if (_enablePerformanceStats == value)
+				return;
+			_enablePerformanceStats = value;
+			OnPropertyChanged(nameof(EnablePerformanceStats));
 		}
 	}
 

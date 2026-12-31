@@ -54,10 +54,18 @@ internal static class DiagnosticLog
 
 	public static void Write(string category, string message)
 	{
-		if (!CanWrite)
-		{
-			return;
-		}
+		if (CanWrite)
+			Append(category, message);
+	}
+
+	internal static void WritePerformance(string message)
+	{
+		if (!_writeFailed)
+			Append("PERF", message);
+	}
+
+	private static void Append(string category, string message)
+	{
 		lock (SyncRoot)
 		{
 			try

@@ -24,7 +24,7 @@ internal sealed class SiegeOptimizationBehavior : MissionBehavior
 		public CastleGate TargetGate;
 	}
 
-	private const float RefreshInterval = 0.25f;
+	private readonly PeriodicCheck _siegeCheck = new(0.19f, 0.25f);
 
 	private const float GateGuideDuration = 90f;
 
@@ -42,7 +42,7 @@ internal sealed class SiegeOptimizationBehavior : MissionBehavior
 
 	private float _elapsedTime;
 
-	private float _nextTickTime;
+	internal BattleTiming? Timing { get; set; }
 
 	public override MissionBehaviorType BehaviorType => MissionBehaviorType.Other;
 
@@ -51,11 +51,9 @@ internal sealed class SiegeOptimizationBehavior : MissionBehavior
 		base.OnMissionTick(dt);
 		_elapsedTime += dt;
 		TrySubscribeOrderController();
-		if (_elapsedTime < _nextTickTime)
-		{
+		if (!_siegeCheck.Due(dt) || (_guidedFormations.Count == 0 && _gateAttackFormations.Count == 0))
 			return;
-		}
-		_nextTickTime = _elapsedTime + RefreshInterval;
+		using var sample = Timing?.Measure(BattleWork.Siege);
 		try
 		{
 			TickGuidedFormations();

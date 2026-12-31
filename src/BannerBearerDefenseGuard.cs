@@ -9,9 +9,7 @@ namespace SoldierBehaviorTweaks;
 
 public class BannerBearerDefenseGuard : MissionBehavior
 {
-	private float _elapsed = -0.3f;
-
-	private const float CheckInterval = 1f;
+	private readonly PeriodicCheck _guardCheck = new(1.3f, 1f);
 
 	private const float RearDistance = 1f;
 
@@ -29,6 +27,8 @@ public class BannerBearerDefenseGuard : MissionBehavior
 	private readonly HashSet<Formation> _guardedFormations = new HashSet<Formation>();
 
 	private readonly HashSet<Formation> _pendingBearerRelease = new HashSet<Formation>();
+
+	internal BattleTiming? Timing { get; set; }
 
 	public override MissionBehaviorType BehaviorType => MissionBehaviorType.Other;
 
@@ -63,12 +63,9 @@ public class BannerBearerDefenseGuard : MissionBehavior
 		{
 			return;
 		}
-		_elapsed += dt;
-		if (_elapsed < 1f)
-		{
+		if (!_guardCheck.Due(dt))
 			return;
-		}
-		_elapsed = 0f;
+		using var sample = Timing?.Measure(BattleWork.Guard);
 		SoldierBehaviorTweaksSettings? instance = GlobalSettings<SoldierBehaviorTweaksSettings>.Instance;
 		if (instance?.EnableBannerBearerDefense == false || MissionBehaviorHelper.Strategy(mission, instance) == ConflictStrategy.Yield)
 		{
