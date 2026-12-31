@@ -16,6 +16,8 @@ public class CrouchToggleBehavior : MissionBehavior
 
 	private GauntletLayer? _popupLayer;
 
+	private ScreenBase? _popupScreen;
+
 	private FormationCrouchPopupVM? _popupVM;
 
 	private bool _popupOpen;
@@ -26,11 +28,8 @@ public class CrouchToggleBehavior : MissionBehavior
 
 	private bool? _isCombatMission;
 
-	private readonly Dictionary<int, bool> _agentCrouchState = new Dictionary<int, bool>();
-
-	private int _crouchCleanupCounter;
-
-	private bool? _conflictModDetected;
+	// Track exact agents rather than reusable indices. Never stand up a pre-existing crouch.
+	private readonly HashSet<Agent> _ownedCrouches = new();
 
 	private bool _crouchBootstrapDone;
 
@@ -57,7 +56,7 @@ public class CrouchToggleBehavior : MissionBehavior
 
 	private bool IsCombatMission()
 	{
-		if (_isCombatMission.HasValue)
+		if (_isCombatMission == true)
 		{
 			return _isCombatMission.Value;
 		}
@@ -91,14 +90,24 @@ public class CrouchToggleBehavior : MissionBehavior
 		return _isCombatMission.Value;
 	}
 
+	private bool CanControl(out ConflictStrategy strategy)
+	{
+		var settings = GlobalSettings<SoldierBehaviorTweaksSettings>.Instance;
+		strategy = MissionBehaviorHelper.Strategy(Mission, settings);
+		return Mission != null && !Mission.MissionEnded && settings?.EnableCrouchToggle != false
+			&& strategy != ConflictStrategy.Yield;
+	}
+
 	public override void OnMissionTick(float dt)
 	{
-		base.OnMissionTick(dt);
-		if (base.Mission != null && !base.Mission.MissionEnded)
+		if (!CanControl(out var strategy))
 		{
-			HandleInput();
-			MaintainCrouchStates(dt);
+			if (_crouchBootstrapDone || _popupOpen || _ownedCrouches.Count > 0 || _crouchFormations.Count > 0)
+				ResetCrouches();
+			return;
 		}
+		HandleInput();
+		MaintainCrouchStates(dt, strategy);
 	}
 
 	private void HandleInput()
@@ -251,6 +260,7 @@ public class CrouchToggleBehavior : MissionBehavior
 					((ScreenLayer)_popupLayer).InputRestrictions.SetInputRestrictions(true, InputUsageMask.All);
 					_popupLayer.LoadMovie("FormationCrouchPopup", (ViewModel)(object)_popupVM);
 					topScreen.AddLayer((ScreenLayer)_popupLayer);
+					_popupScreen = topScreen;
 					((ScreenLayer)_popupLayer).IsFocusLayer = true;
 					ScreenManager.TrySetFocus((ScreenLayer)_popupLayer);
 					PauseMissionForPopup();
@@ -261,7 +271,7 @@ public class CrouchToggleBehavior : MissionBehavior
 		catch (Exception ex)
 		{
 			Debug.Print("[SoldierBehaviorTweaks] OpenPopup failed: " + ex.Message, 0, (DebugColor)12, 17592186044416uL);
-			SafeCleanupPopup();
+			ClosePopup();
 		}
 	}
 
@@ -273,15 +283,11 @@ public class CrouchToggleBehavior : MissionBehavior
 		//IL_0048: Expected Obj, but got Unknown
 		try
 		{
-			if (_popupOpen && _popupLayer != null)
+			if (_popupLayer != null && _popupScreen != null)
 			{
-				ScreenBase topScreen = ScreenManager.TopScreen;
-				if (topScreen != null)
-				{
-					((ScreenLayer)_popupLayer).IsFocusLayer = false;
-					ScreenManager.TryLoseFocus((ScreenLayer)_popupLayer);
-					topScreen.RemoveLayer((ScreenLayer)_popupLayer);
-				}
+				_popupLayer.IsFocusLayer = false;
+				ScreenManager.TryLoseFocus(_popupLayer);
+				_popupScreen.RemoveLayer(_popupLayer);
 			}
 		}
 		catch (Exception ex)
@@ -318,6 +324,7 @@ public class CrouchToggleBehavior : MissionBehavior
 		{
 			_popupVM = null;
 			_popupLayer = null;
+			_popupScreen = null;
 			_popupOpen = false;
 			RestoreMissionPauseAfterPopup();
 		}
@@ -362,6 +369,11 @@ public class CrouchToggleBehavior : MissionBehavior
 
 	private void OnPopupConfirmed()
 	{
+		if (!CanControl(out _))
+		{
+			ResetCrouches();
+			return;
+		}
 		//IL_008a: Unknown result type (might be due to invalid IL or missing references)
 		//IL_008f: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0099: Expected Obj, but got Unknown
@@ -427,84 +439,43 @@ public class CrouchToggleBehavior : MissionBehavior
 
 	public override void OnAgentRemoved(Agent affectedAgent, Agent affectorAgent, AgentState agentState, KillingBlow blow)
 	{
-		RemoveTrackedCrouchAgent(affectedAgent);
+		_ownedCrouches.Remove(affectedAgent);
 	}
 
 	public override void OnAgentDeleted(Agent affectedAgent)
 	{
-		RemoveTrackedCrouchAgent(affectedAgent);
+		_ownedCrouches.Remove(affectedAgent);
 	}
 
-	private void MaintainCrouchStates(float dt)
+	private void MaintainCrouchStates(float dt, ConflictStrategy strategy)
 	{
-		Mission mission = base.Mission;
-		if (mission == null || !mission.IsLoadingFinished || !mission.IsDeploymentFinished || !IsCombatMission())
-		{
+		if (!Mission.IsLoadingFinished || !Mission.IsDeploymentFinished || !IsCombatMission())
 			return;
-		}
-		SoldierBehaviorTweaksSettings? instance = GlobalSettings<SoldierBehaviorTweaksSettings>.Instance;
-		if (instance != null && instance.ConflictStrategy == ConflictStrategy.Yield)
-		{
-			if (!_conflictModDetected.HasValue)
-			{
-				_conflictModDetected = MissionBehaviorHelper.IsConflictModActive(mission);
-			}
-			if (_conflictModDetected.Value)
-			{
-				StandDownTrackedAgents(mission);
-				return;
-			}
-		}
-		if (!_crouchBootstrapDone)
-		{
-			BootstrapCrouchState();
-			_crouchBootstrapDone = true;
-			_crouchMaintenanceTimer = 0f;
-			return;
-		}
 		_crouchMaintenanceTimer -= dt;
-		if (_crouchMaintenanceTimer > 0f)
-		{
+		if (_crouchBootstrapDone && _crouchMaintenanceTimer > 0f)
 			return;
-		}
-		_crouchMaintenanceTimer = 2f;
-		if (_agentCrouchState.Count != 0 && _crouchCleanupCounter++ % 5 == 0)
-		{
-			AgentMarkingSystem missionBehavior = mission.GetMissionBehavior<AgentMarkingSystem>();
-			if (missionBehavior != null)
-			{
-				CleanTrackedCrouchAgents(missionBehavior);
-			}
-		}
-	}
 
-	private void BootstrapCrouchState()
-	{
-		Agent main = Agent.Main;
-		Team? val = main?.Team;
-		if (val == null)
-		{
+		Team? team = Agent.Main?.Team;
+		if (team == null)
 			return;
-		}
-		HashSet<int> hashSet = new HashSet<int>(_crouchFormations);
-		if (hashSet.Count == 0)
+		bool reapply = !_crouchBootstrapDone || strategy == ConflictStrategy.Override;
+		_crouchBootstrapDone = true;
+		_crouchMaintenanceTimer = 2f;
+		if (_ownedCrouches.Count != 0)
 		{
-			_agentCrouchState.Clear();
-			return;
-		}
-		try
-		{
-			foreach (Formation item in (List<Formation>)(object)val.FormationsIncludingSpecialAndEmpty)
+			foreach (Agent agent in new List<Agent>(_ownedCrouches))
 			{
-				if (item != null && item.CountOfUnits > 0 && hashSet.Contains(item.Index))
-				{
-					ApplyFormationCrouchState(item, crouch: true);
-				}
+				if (!agent.IsActive())
+					_ownedCrouches.Remove(agent);
+				else if (!ShouldCrouch(agent, team))
+					ReleaseCrouch(agent);
 			}
 		}
-		catch (Exception ex)
+		if (reapply && _crouchFormations.Count != 0)
 		{
-			Debug.Print("[SoldierBehaviorTweaks] BootstrapCrouchState error: " + ex.Message, 0, (DebugColor)12, 17592186044416uL);
+			foreach (var formation in team.FormationsIncludingSpecialAndEmpty)
+				if (_crouchFormations.Contains(formation.Index))
+					ApplyFormationCrouchState(formation, true);
 		}
 	}
 
@@ -549,143 +520,71 @@ public class CrouchToggleBehavior : MissionBehavior
 		return formation.IsAIControlled;
 	}
 
+	private bool ShouldCrouch(Agent agent, Team team)
+	{
+		Formation? formation = agent.Formation;
+		return formation != null && formation.Team == team && agent.Team == team &&
+			_crouchFormations.Contains(formation.Index) && agent.IsAIControlled && !agent.IsMainAgent &&
+			!agent.HasMount && !IsFormationDelegatedForCrouch(formation);
+	}
+
 	private void SyncAgentCrouchState(Agent agent)
 	{
-		if (agent == null)
-		{
+		if (agent == null || (_crouchFormations.Count == 0 && _ownedCrouches.Count == 0) || !CanControl(out _))
 			return;
-		}
-		Formation formation = agent.Formation;
-		if (formation == null || formation.Team == null)
-		{
-			SetAgentCrouchState(agent, crouch: false);
-			return;
-		}
-		Agent main = Agent.Main;
-		Team? val = main?.Team;
-		if (val == null || formation.Team != val)
-		{
-			SetAgentCrouchState(agent, crouch: false);
-			return;
-		}
-		bool crouch = IsFormationCrouchEnabled(formation.Index) && agent.IsAIControlled && !agent.HasMount && !IsFormationDelegatedForCrouch(formation);
-		SetAgentCrouchState(agent, crouch);
+		Team? team = Agent.Main?.Team;
+		SetAgentCrouchState(agent, team != null && ShouldCrouch(agent, team));
 	}
 
 	private void SetAgentCrouchState(Agent agent, bool crouch)
 	{
 		if (agent == null || !agent.IsActive())
+			return;
+		if (!crouch)
 		{
+			ReleaseCrouch(agent);
 			return;
 		}
-		if (crouch)
+		Team? team = Agent.Main?.Team;
+		if (team != null && ShouldCrouch(agent, team) && !HasCrouchFlag(agent))
 		{
-			if (agent.IsAIControlled && !agent.HasMount)
-			{
-				Team team = agent.Team;
-				Agent main = Agent.Main;
-				if (team == ((main != null) ? main.Team : null) && !IsFormationDelegatedForCrouch(agent.Formation) && !(_agentCrouchState.TryGetValue(agent.Index, out var value) & value))
-				{
-					agent.SetCrouchMode(true);
-					_agentCrouchState[agent.Index] = true;
-				}
-			}
-		}
-		else
-		{
-			if (_agentCrouchState.TryGetValue(agent.Index, out var value2) & value2)
-			{
-				agent.SetCrouchMode(false);
-			}
-			_agentCrouchState.Remove(agent.Index);
+			agent.SetCrouchMode(true);
+			_ownedCrouches.Add(agent);
 		}
 	}
 
-	private void RemoveTrackedCrouchAgent(Agent agent)
+	private static bool HasCrouchFlag(Agent agent)
+		=> (agent.GetScriptedFlags() & AIScriptedFrameFlags.Crouch) != 0;
+
+	private void ReleaseCrouch(Agent agent)
 	{
-		if (agent != null)
-		{
-			if ((_agentCrouchState.TryGetValue(agent.Index, out var value) & value) && agent.IsActive())
-			{
-				agent.SetCrouchMode(false);
-			}
-			_agentCrouchState.Remove(agent.Index);
-		}
+		if (_ownedCrouches.Remove(agent) && agent.IsActive() && agent.IsAIControlled && !agent.IsMainAgent && HasCrouchFlag(agent))
+			agent.SetCrouchMode(false);
 	}
 
-	private void StandDownTrackedAgents(Mission mission)
+	private void ResetCrouches()
 	{
-		try
+		ClosePopup();
+		_crouchFormations.Clear();
+		_crouchBootstrapDone = false;
+		_crouchMaintenanceTimer = 0f;
+		foreach (Agent agent in new List<Agent>(_ownedCrouches))
 		{
-			AgentMarkingSystem missionBehavior = mission.GetMissionBehavior<AgentMarkingSystem>();
-			if (missionBehavior == null)
-			{
-				_agentCrouchState.Clear();
-				return;
-			}
-			foreach (KeyValuePair<int, bool> item in _agentCrouchState)
-			{
-				if (item.Value && missionBehavior.ActiveAgentsByIndex.TryGetValue(item.Key, out Agent value) && value != null && value.IsActive() && value.IsAIControlled)
-				{
-					value.SetCrouchMode(false);
-				}
-			}
-			_agentCrouchState.Clear();
+			try { ReleaseCrouch(agent); }
+			catch (Exception ex) { DiagnosticLog.Exception("CROUCH_RESET", ex); }
 		}
-		catch (Exception ex)
-		{
-			Debug.Print("[SoldierBehaviorTweaks] Yield-stand-up error: " + ex.Message, 0, (DebugColor)12, 17592186044416uL);
-		}
-	}
-
-	private void CleanTrackedCrouchAgents(AgentMarkingSystem marking)
-	{
-		try
-		{
-			List<int> list = new List<int>();
-			foreach (KeyValuePair<int, bool> item in _agentCrouchState)
-			{
-				if (!item.Value || !marking.ActiveAgentsByIndex.TryGetValue(item.Key, out Agent value) || value == null || !value.IsActive())
-				{
-					list.Add(item.Key);
-				}
-			}
-			foreach (int item2 in list)
-			{
-				_agentCrouchState.Remove(item2);
-			}
-		}
-		catch (Exception ex)
-		{
-			Debug.Print("[SoldierBehaviorTweaks] CleanTrackedCrouchAgents error: " + ex.Message, 0, (DebugColor)12, 17592186044416uL);
-		}
+		_ownedCrouches.Clear();
 	}
 
 	public override void OnRemoveBehavior()
 	{
-		Mission mission = base.Mission;
-		if (mission != null)
-		{
-			StandDownTrackedAgents(mission);
-		}
-		_agentCrouchState.Clear();
-		_crouchBootstrapDone = false;
-		ClosePopup();
-		_crouchFormations.Clear();
+		ResetCrouches();
 		base.OnRemoveBehavior();
 	}
 
 	protected override void OnEndMission()
 	{
-		Mission mission = base.Mission;
-		if (mission != null)
-		{
-			StandDownTrackedAgents(mission);
-		}
-		_agentCrouchState.Clear();
-		_crouchBootstrapDone = false;
-		ClosePopup();
-		_crouchFormations.Clear();
+		ResetCrouches();
 		base.OnEndMission();
 	}
 }

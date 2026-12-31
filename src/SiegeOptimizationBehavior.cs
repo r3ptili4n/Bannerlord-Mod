@@ -113,10 +113,15 @@ internal sealed class SiegeOptimizationBehavior : MissionBehavior
 		_gateAttackFormations.Clear();
 	}
 
+	internal static bool IsGuidanceOrder(OrderType order)
+	{
+		// ChargeWithTarget (5) enters the charge path. Advance (12) cancels guidance.
+		return order == OrderType.Charge || order == OrderType.ChargeWithTarget || order == OrderType.AttackEntity;
+	}
+
 	private void OnPlayerOrderIssued(OrderType orderType, MBReadOnlyList<Formation> appliedFormations, OrderController orderController, params object[] delegateParams)
 	{
-		// Preserve targeted charges. Advance is a separate order and cancels guidance.
-		if (orderType != OrderType.Charge && orderType != OrderType.ChargeWithTarget && orderType != OrderType.AttackEntity)
+		if (!IsGuidanceOrder(orderType))
 		{
 			if (appliedFormations == null)
 			{
@@ -291,7 +296,8 @@ internal sealed class SiegeOptimizationBehavior : MissionBehavior
 			ExpireTime = _elapsedTime + GateGuideDuration,
 			NextInsideCheckTime = _elapsedTime + InsideCheckInterval
 		};
-		DiagnosticLog.Write("SIEGE", "guide start formation=" + formation.Index);
+		if (DiagnosticLog.CanWrite)
+			DiagnosticLog.Write("SIEGE", "guide start formation=" + formation.Index);
 		return true;
 	}
 
@@ -374,7 +380,8 @@ internal sealed class SiegeOptimizationBehavior : MissionBehavior
 			_gateAttackFormations.Remove(formation);
 			return false;
 		}
-		DiagnosticLog.Write("SIEGE", "inner gate attack formation=" + formation.Index);
+		if (DiagnosticLog.CanWrite)
+			DiagnosticLog.Write("SIEGE", "inner gate attack formation=" + formation.Index);
 		return true;
 	}
 
@@ -527,7 +534,8 @@ internal sealed class SiegeOptimizationBehavior : MissionBehavior
 			Debug.Print("[SoldierBehaviorTweaks] Siege guide finish error: " + ex.Message, 0, (DebugColor)12, 17592186044416uL);
 		}
 		_guidedFormations.Remove(formation);
-		DiagnosticLog.Write("SIEGE", "guide finish formation=" + formation.Index);
+		if (DiagnosticLog.CanWrite)
+			DiagnosticLog.Write("SIEGE", "guide finish formation=" + formation.Index);
 	}
 
 	private void CancelGuidance(Formation formation)
@@ -657,7 +665,7 @@ internal sealed class SiegeOptimizationBehavior : MissionBehavior
 		{
 			return true;
 		}
-		if (settings.ConflictStrategy == ConflictStrategy.Yield && base.Mission != null && MissionBehaviorHelper.IsConflictModActive(base.Mission))
+		if (MissionBehaviorHelper.Strategy(Mission, settings) == ConflictStrategy.Yield)
 		{
 			return false;
 		}

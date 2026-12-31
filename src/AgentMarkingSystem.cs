@@ -38,6 +38,7 @@ public class AgentMarkingSystem : MissionBehavior
 	{
 		WeaponClass.OneHandedSword,
 		WeaponClass.OneHandedAxe,
+		WeaponClass.Mace,
 		WeaponClass.OneHandedPolearm
 	};
 
@@ -122,7 +123,8 @@ public class AgentMarkingSystem : MissionBehavior
 				TrackAgent(item);
 			}
 			RefreshBannerBearerFormations(mission);
-			DiagnosticLog.Write("MARK_SCAN", "full active=" + ActiveAgentsByIndex.Count + " weaponRelevant=" + WeaponRelevantAgentIndices.Count + " twoHandedShield=" + TwoHandedShieldAgentIndices.Count + " cavalry=" + CavalryAgentIndices.Count + " bannerFormations=" + BannerBearerFormations.Count);
+			if (DiagnosticLog.CanWrite)
+				DiagnosticLog.Write("MARK_SCAN", "full active=" + ActiveAgentsByIndex.Count + " weaponRelevant=" + WeaponRelevantAgentIndices.Count + " twoHandedShield=" + TwoHandedShieldAgentIndices.Count + " cavalry=" + CavalryAgentIndices.Count + " bannerFormations=" + BannerBearerFormations.Count);
 		}
 		catch (Exception ex)
 		{
@@ -145,7 +147,8 @@ public class AgentMarkingSystem : MissionBehavior
 			{
 				CleanDeadAgents(mission);
 			}
-			DiagnosticLog.Write("MARK_SCAN", "incremental active=" + ActiveAgentsByIndex.Count + " weaponRelevant=" + WeaponRelevantAgentIndices.Count + " twoHandedShield=" + TwoHandedShieldAgentIndices.Count + " cavalry=" + CavalryAgentIndices.Count + " bannerFormations=" + BannerBearerFormations.Count);
+			if (DiagnosticLog.CanWrite)
+				DiagnosticLog.Write("MARK_SCAN", "incremental active=" + ActiveAgentsByIndex.Count + " weaponRelevant=" + WeaponRelevantAgentIndices.Count + " twoHandedShield=" + TwoHandedShieldAgentIndices.Count + " cavalry=" + CavalryAgentIndices.Count + " bannerFormations=" + BannerBearerFormations.Count);
 		}
 		catch (Exception ex)
 		{

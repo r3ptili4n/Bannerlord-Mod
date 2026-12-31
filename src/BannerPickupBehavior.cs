@@ -23,8 +23,6 @@ public class BannerPickupBehavior : MissionBehavior
 
 	private float _elapsed;
 
-	private bool? _conflictModDetected;
-
 	public override MissionBehaviorType BehaviorType => MissionBehaviorType.Other;
 
 	public override void OnMissionTick(float dt)
@@ -55,7 +53,7 @@ public class BannerPickupBehavior : MissionBehavior
 				return;
 			}
 			SoldierBehaviorTweaksSettings? instance = GlobalSettings<SoldierBehaviorTweaksSettings>.Instance;
-			if (instance != null && !instance.EnableBannerPickup)
+			if (instance?.EnableBannerPickup == false || MissionBehaviorHelper.Strategy(mission, instance) == ConflictStrategy.Yield)
 			{
 				ReleaseAllSearchers(mission);
 				return;
@@ -66,18 +64,6 @@ public class BannerPickupBehavior : MissionBehavior
 				return;
 			}
 			_elapsed = 0f;
-			if (instance != null && instance.ConflictStrategy == ConflictStrategy.Yield)
-			{
-				if (!_conflictModDetected.HasValue)
-				{
-					_conflictModDetected = MissionBehaviorHelper.IsConflictModActive(mission);
-				}
-				if (_conflictModDetected.Value)
-				{
-					ReleaseAllSearchers(mission);
-					return;
-				}
-			}
 			BannerBearerLogic missionBehavior = mission.GetMissionBehavior<BannerBearerLogic>();
 			if (missionBehavior == null)
 			{
@@ -393,6 +379,8 @@ public class BannerPickupBehavior : MissionBehavior
 
 	private void ReleaseAllSearchers(Mission? mission)
 	{
+		if (_assignedAgentByBanner.Count == 0)
+			return;
 		HashSet<int> hashSet = new HashSet<int>(_assignedAgentByBanner.Values);
 		try
 		{
@@ -421,14 +409,12 @@ public class BannerPickupBehavior : MissionBehavior
 	public override void OnRemoveBehavior()
 	{
 		ReleaseAllSearchers(base.Mission);
-		_conflictModDetected = null;
 		base.OnRemoveBehavior();
 	}
 
 	protected override void OnEndMission()
 	{
 		ReleaseAllSearchers(base.Mission);
-		_conflictModDetected = null;
 		base.OnEndMission();
 	}
 }

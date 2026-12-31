@@ -21,6 +21,8 @@ internal static class DiagnosticLog
 
 	public static string FilePath => _filePath;
 
+	public static bool CanWrite => !_writeFailed && IsEnabled;
+
 	public static bool IsEnabled
 	{
 		get
@@ -52,7 +54,7 @@ internal static class DiagnosticLog
 
 	public static void Write(string category, string message)
 	{
-		if (!IsEnabled || _writeFailed)
+		if (!CanWrite)
 		{
 			return;
 		}
@@ -73,7 +75,7 @@ internal static class DiagnosticLog
 
 	public static void Exception(string category, Exception ex)
 	{
-		if (ex != null)
+		if (ex != null && CanWrite)
 		{
 			Write(category, "EXCEPTION " + ex.GetType().Name + ": " + Flatten(ex.ToString()));
 		}
@@ -81,7 +83,7 @@ internal static class DiagnosticLog
 
 	public static void AgentEvent(string category, Mission mission, Agent agent, string message)
 	{
-		if (!IsEnabled || _writeFailed)
+		if (!CanWrite)
 		{
 			return;
 		}

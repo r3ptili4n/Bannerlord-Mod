@@ -29,7 +29,7 @@ foreach ($dep in $meta.DependedModules.DependedModule) {
     $depId = ([xml](Get-Content -Raw -LiteralPath $depPath -Encoding UTF8)).Module.Id.value
     Assert-SbtCheck ($depId -ceq $dep.Id) "Dependency $depId"
 }
-foreach ($name in 'TaleWorlds.Library','TaleWorlds.Core','TaleWorlds.MountAndBlade') {
+foreach ($name in 'TaleWorlds.Library','TaleWorlds.Core','TaleWorlds.MountAndBlade','TaleWorlds.ScreenSystem','TaleWorlds.Engine.GauntletUI') {
     [void][Reflection.Assembly]::LoadFrom("$gameBin\$name.dll")
 }
 $mcm = [Reflection.Assembly]::LoadFrom($McmDll)
@@ -100,3 +100,74 @@ Assert-SbtCheck ($t.GetMethod('PatchMonster',$flags).Invoke($null,@($monster))) 
 $z = [TaleWorlds.Library.Vec3].GetField('z')
 Assert-SbtCheck ($monster.CrouchedBodyCapsuleRadius -eq [float]0.37 -and $z.GetValue($monster.CrouchedBodyCapsulePoint1) -eq [float]1.1 -and $z.GetValue($monster.CrouchedBodyCapsulePoint2) -eq [float]0.45) 'Capsule dimensions'
 Assert-SbtCheck (!$should.Invoke($null,@($monster))) 'No redundant patch'
+
+# These checks exercise the same decision methods as the mission behaviors, without native pointers.
+$orders = $asm.GetType('SoldierBehaviorTweaks.SiegeOptimizationBehavior',$true).GetMethod('IsGuidanceOrder',$flags)
+foreach ($case in @(@('Charge',4,$true),@('ChargeWithTarget',5,$true),@('Advance',12,$false),@('AttackEntity',40,$true))) {
+    $order = [Enum]::Parse([TaleWorlds.MountAndBlade.OrderType],$case[0])
+    Assert-SbtCheck ([int]$order -eq $case[1] -and $orders.Invoke($null,@($order)) -eq $case[2]) "Siege order $order"
+}
+
+$helper = $asm.GetType('SoldierBehaviorTweaks.MissionBehaviorHelper',$true)
+$resolve = $helper.GetMethod('ResolveStrategy',$flags)
+$normal = [SoldierBehaviorTweaks.ConflictStrategy]::Default
+$priority = [SoldierBehaviorTweaks.ConflictStrategy]::Override
+$defer = [SoldierBehaviorTweaks.ConflictStrategy]::Yield
+foreach ($mode in @($normal,$priority,$defer)) {
+    Assert-SbtCheck ($resolve.Invoke($null,@($mode,$false)) -eq $normal) "No conflict, $mode"
+    Assert-SbtCheck ($resolve.Invoke($null,@($mode,$true)) -eq $mode) "Conflict, $mode"
+}
+
+$pref = $asm.GetType('SoldierBehaviorTweaks.WeaponPreference',$true)
+$instanceFlags = [Reflection.BindingFlags]'Instance,NonPublic'
+$decide = $pref.GetMethod('Decide',$instanceFlags)
+$issued = $pref.GetMethod('Issued',$instanceFlags)
+$score = $pref.GetMethod('DefenseScore',$flags)
+$shieldChoice = $pref.GetMethod('UseShield',$flags)
+Assert-SbtCheck (!$shieldChoice.Invoke($null,@(0,$false,$true))) 'Reject broken shields'
+Assert-SbtCheck ($shieldChoice.Invoke($null,@(1,$false,$false))) 'Allow a damaged but usable shield'
+Assert-SbtCheck (!$shieldChoice.Invoke($null,@(100,$true,$false))) 'Keep an existing usable shield'
+$state = [Activator]::CreateInstance($pref,$true)
+$actionType = $asm.GetType('SoldierBehaviorTweaks.WeaponAction',$true)
+$attack = [Enum]::Parse($actionType,'Attack')
+$defend = [Enum]::Parse($actionType,'Defend')
+function Assert-WeaponDecision($expected,$near,$inside,$hold,$two,$shield,$mode,[float]$time,$description) {
+    $actual = $decide.Invoke($state,@($near,$inside,$hold,$two,$shield,$mode,$time))
+    Assert-SbtCheck ($actual.ToString() -eq $expected) "$description (got $actual)"
+}
+Assert-WeaponDecision Keep $true $true $false $false $true $defer 0 'Yield blocks attack'
+Assert-WeaponDecision Attack $true $true $true $false $true $normal 0 'Melee wins over hold fire'
+$issued.Invoke($state,@($attack,[float]0))
+Assert-WeaponDecision Keep $false $true $false $true $false $normal 1 'No oscillation inside release band'
+Assert-WeaponDecision Defend $false $true $true $true $false $normal 2 'Hold fire requests early cover'
+Assert-WeaponDecision Defend $false $false $false $true $false $normal 3 'Exit requests shield before attack cooldown'
+$issued.Invoke($state,@($defend,[float]3))
+Assert-WeaponDecision Keep $false $false $false $true $false $normal 4 'Avoid defensive retry spam'
+Assert-WeaponDecision Keep $true $true $false $false $true $normal 5 'Attack cooldown'
+Assert-WeaponDecision Attack $true $true $false $false $true $normal 12 'Re-enter after cooldown'
+$issued.Invoke($state,@($attack,[float]12))
+Assert-WeaponDecision Keep $true $true $false $false $true $priority 13 'Override respects retry limit'
+Assert-WeaponDecision Keep $true $true $false $false $true $normal 25 'Default respects AI choice until exit'
+Assert-WeaponDecision Attack $true $true $false $false $true $priority 25 'Override can regain weapon'
+Assert-WeaponDecision Keep $false $false $false $false $true $normal 26 'No redundant equip'
+Assert-WeaponDecision Attack $true $true $false $false $true $normal 27 'Exit clears lockout'
+Assert-SbtCheck ($score.Invoke($null,@($false,$true,$false,1,$true)) -gt $score.Invoke($null,@($true,$true,$true,1,$true))) 'Hold fire prefers sidearm'
+Assert-SbtCheck ($score.Invoke($null,@($true,$false,$false,1,$true)) -gt $score.Invoke($null,@($false,$false,$true,1,$true))) 'Fire at will prefers throwing weapon'
+
+Assert-SbtCheck ($score.Invoke($null,@($true,$false,$true,0,$true)) -lt 0) 'No empty throwing stack'
+Assert-SbtCheck ($score.Invoke($null,@($false,$true,$true,1,$false)) -lt 0) 'No two-handed usage with a shield'
+$issued.Invoke($state,@($defend,[float]28))
+$issued.Invoke($state,@($attack,[float]29))
+Assert-WeaponDecision Defend $false $false $false $true $false $normal 30 'Fresh engagement allows immediate return to cover'
+$crouch = [SoldierBehaviorTweaks.CrouchToggleBehavior]::new()
+$setCrouch = $crouch.GetType().GetMethod('SetFormationCrouch',$instanceFlags)
+$reset = $crouch.GetType().GetMethod('ResetCrouches',$instanceFlags)
+$setCrouch.Invoke($crouch,@(2,$true))
+Assert-SbtCheck ($crouch.IsFormationCrouchEnabled(2)) 'Crouch order recorded'
+$reset.Invoke($crouch,$null)
+$reset.Invoke($crouch,$null)
+Assert-SbtCheck (!$crouch.IsFormationCrouchEnabled(2)) 'Disable clears orders, repeated cleanup is safe'
+$setCrouch.Invoke($crouch,@(3,$true))
+Assert-SbtCheck ($crouch.IsFormationCrouchEnabled(3) -and !$crouch.IsFormationCrouchEnabled(2)) 'Fresh order after re-enable'
+$logType::AgentEvent('verify',$null,$null,'disabled')
+Assert-SbtCheck (!$logType::CanWrite -and $logType::FilePath -eq '') 'Disabled agent events do not open a file'

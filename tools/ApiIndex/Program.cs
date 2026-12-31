@@ -66,11 +66,12 @@ foreach (var method in methods)
 foreach (var item in enums)
 {
     var f = item.Split('\t');
-    rows.Add(["枚举", "", int.Parse(f[1]), f[0].Split('.').Last(), "枚举值", $"{f[0]}.{f[2]} = {f[1]}"]);
+    // Keep 64-bit flag values exact in JavaScript. Only source line numbers are Int32.
+    rows.Add(["枚举", "", f[1], f[0].Split('.').Last(), "枚举值", $"{f[0]}.{f[2]} = {f[1]}"]);
 }
 var files = trees.ToDictionary(t => t.FilePath, t => File.ReadAllLines(Path.Combine(src, t.FilePath)));
 foreach (var pair in files) rows.Add(["文件", pair.Key, 1, "", "C#", $"{pair.Key} · {pair.Value.Length} 行"]);
-var data = rows.OrderBy(r => (string)r[1]).ThenBy(r => (int)r[2]).ThenBy(r => (string)r[4]);
+var data = rows.OrderBy(r => (string)r[1]).ThenBy(r => Convert.ToDecimal(r[2])).ThenBy(r => (string)r[4]);
 var options = new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 string Json(object x) => JsonSerializer.Serialize(x, options).Replace("<", @"\u003c");
 var html = File.ReadAllText(Path.Combine(tool, "template.html"))

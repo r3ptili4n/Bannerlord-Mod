@@ -21,7 +21,8 @@ public class BannerBearerDefenseGuard : MissionBehavior
 
 	private const float ChargeEnemyMaxDist = 10f;
 
-	private bool? _conflictModDetected;
+	private readonly Dictionary<Agent, float> _protectedBearers = new();
+	private readonly HashSet<Agent> _movedBearers = new();
 
 	private readonly Dictionary<Formation, Action<Formation, MovementOrder.MovementOrderEnum>> _orderGuards = new Dictionary<Formation, Action<Formation, MovementOrder.MovementOrderEnum>>();
 
@@ -69,20 +70,10 @@ public class BannerBearerDefenseGuard : MissionBehavior
 		}
 		_elapsed = 0f;
 		SoldierBehaviorTweaksSettings? instance = GlobalSettings<SoldierBehaviorTweaksSettings>.Instance;
-		if (instance != null && !instance.EnableBannerBearerDefense)
+		if (instance?.EnableBannerBearerDefense == false || MissionBehaviorHelper.Strategy(mission, instance) == ConflictStrategy.Yield)
 		{
+			ReleaseProtection();
 			return;
-		}
-		if (instance != null && instance.ConflictStrategy == ConflictStrategy.Yield)
-		{
-			if (!_conflictModDetected.HasValue)
-			{
-				_conflictModDetected = MissionBehaviorHelper.IsConflictModActive(mission);
-			}
-			if (_conflictModDetected.Value)
-			{
-				return;
-			}
 		}
 		BannerBearerLogic missionBehavior = mission.GetMissionBehavior<BannerBearerLogic>();
 		if (missionBehavior == null)
@@ -97,7 +88,7 @@ public class BannerBearerDefenseGuard : MissionBehavior
 			{
 				foreach (Formation bannerBearerFormation in missionBehavior2.BannerBearerFormations)
 				{
-					if (bannerBearerFormation != null && bannerBearerFormation.CountOfUnits > 0)
+					if (bannerBearerFormation != null && bannerBearerFormation.CountOfUnits > 0 && (instance?.FriendOnlyBannerBearer != true || bannerBearerFormation.Team?.IsPlayerAlly == true))
 					{
 						EnsureOrderGuard(bannerBearerFormation);
 						ProtectBearersInFormation(bannerBearerFormation, missionBehavior);
@@ -127,7 +118,7 @@ public class BannerBearerDefenseGuard : MissionBehavior
 		}
 	}
 
-	private static void ProtectBearersInFormation(Formation formation, BannerBearerLogic bannerLogic)
+	private void ProtectBearersInFormation(Formation formation, BannerBearerLogic bannerLogic)
 	{
 		if (MissionBehaviorHelper.IsPlayerSideFormationDelegated(formation))
 		{
@@ -142,6 +133,8 @@ public class BannerBearerDefenseGuard : MissionBehavior
 		{
 			if (item != null && item.IsActive() && item.IsAIControlled && !item.HasMount)
 			{
+				if (!_protectedBearers.ContainsKey(item))
+					_protectedBearers.Add(item, item.Defensiveness);
 				if (item.Defensiveness != 1f)
 				{
 					item.Defensiveness = 1f;
@@ -178,7 +171,7 @@ public class BannerBearerDefenseGuard : MissionBehavior
 		}
 	}
 
-	private static void ReleaseBearersInFormation(Formation formation, BannerBearerLogic bannerLogic)
+	private void ReleaseBearersInFormation(Formation formation, BannerBearerLogic bannerLogic)
 	{
 		try
 		{
@@ -191,6 +184,8 @@ public class BannerBearerDefenseGuard : MissionBehavior
 			{
 				if (item != null && item.IsActive() && item.IsAIControlled && !item.HasMount)
 				{
+					if (!_movedBearers.Remove(item))
+						continue;
 					item.DisableScriptedMovement();
 					if (item.IsActive())
 					{
@@ -205,7 +200,7 @@ public class BannerBearerDefenseGuard : MissionBehavior
 		}
 	}
 
-	private static void KeepBearerAtRear(Agent bearer, Formation formation)
+	private void KeepBearerAtRear(Agent bearer, Formation formation)
 	{
 		//IL_0052: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0057: Unknown result type (might be due to invalid IL or missing references)
@@ -264,6 +259,7 @@ public class BannerBearerDefenseGuard : MissionBehavior
 		if (!mission.MissionEnded && bearer.IsActive() && bearer.Formation == formation)
 		{
 			bearer.SetScriptedPosition(ref val3, false, AIScriptedFrameFlags.GoToPosition);
+			_movedBearers.Add(bearer);
 			if (!mission.MissionEnded && bearer.IsActive() && bearer.Formation == formation)
 			{
 				bearer.SetMaximumSpeedLimit(1f, true);
@@ -380,9 +376,40 @@ public class BannerBearerDefenseGuard : MissionBehavior
 		}
 	}
 
-	public override void OnRemoveBehavior()
+	public override void OnAgentDeleted(Agent affectedAgent)
 	{
-		_conflictModDetected = null;
+		_protectedBearers.Remove(affectedAgent);
+		_movedBearers.Remove(affectedAgent);
+	}
+
+	private void ReleaseProtection()
+	{
+		if (_protectedBearers.Count == 0 && _orderGuards.Count == 0)
+			return;
+		foreach (var pair in _protectedBearers)
+		{
+			try
+			{
+				Agent agent = pair.Key;
+				if (!agent.IsActive() || !agent.IsAIControlled || agent.IsMainAgent)
+					continue;
+				if (agent.Defensiveness == 1f)
+					agent.Defensiveness = pair.Value;
+				if (_movedBearers.Contains(agent) && agent.Banner != null)
+				{
+					agent.DisableScriptedMovement();
+					agent.SetMaximumSpeedLimit(-1f, false);
+				}
+			}
+			catch (Exception ex) { DiagnosticLog.Exception("BEARER_RELEASE", ex); }
+		}
+		_protectedBearers.Clear();
+		_movedBearers.Clear();
+		UnsubscribeOrders();
+	}
+
+	private void UnsubscribeOrders()
+	{
 		foreach (KeyValuePair<Formation, Action<Formation, MovementOrder.MovementOrderEnum>> orderGuard in _orderGuards)
 		{
 			if (orderGuard.Key != null)
@@ -393,6 +420,13 @@ public class BannerBearerDefenseGuard : MissionBehavior
 		_orderGuards.Clear();
 		_guardedFormations.Clear();
 		_pendingBearerRelease.Clear();
+	}
+
+	public override void OnRemoveBehavior()
+	{
+		UnsubscribeOrders();
+		_protectedBearers.Clear();
+		_movedBearers.Clear();
 		base.OnRemoveBehavior();
 	}
 }

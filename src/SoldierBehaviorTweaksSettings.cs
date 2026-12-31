@@ -45,7 +45,7 @@ internal sealed class SoldierBehaviorTweaksSettings : AttributeGlobalSettings<So
 	public override string FormatType => "json";
 
 	[SettingPropertyGroup("部队行为微调")]
-	[SettingPropertyInteger("Mod 冲突策略", 0, 2, "0", Order = 0, RequireRestart = false, HintText = "0 = 默认（两者均运行）  1 = 覆盖（本 Mod 优先）  2 = 让步（其他 Mod 优先）")]
+	[SettingPropertyInteger("Mod 冲突策略", 0, 2, "0", Order = 0, RequireRestart = false, HintText = "检测到 RBM 或 RBMAI 任务行为时，0 默认共存，1 覆盖会定期纠正武器和蹲伏，2 让步会暂停护旗、拾旗、换武器、蹲伏和攻城引导。")]
 	public int ConflictStrategySlider
 	{
 		get
@@ -117,7 +117,7 @@ internal sealed class SoldierBehaviorTweaksSettings : AttributeGlobalSettings<So
 	}
 
 	[SettingPropertyGroup("部队行为微调")]
-	[SettingPropertyBool("双手武器优先", Order = 4, RequireRestart = false, HintText = "敌人约 5 米外时保持单手/投掷配盾防御；停止射击时优先投掷/单手配盾，近身后再切双手武器攻击。（骑兵除外）")]
+	[SettingPropertyBool("双手武器优先", Order = 4, RequireRestart = false, HintText = "步行 AI 在敌人接近 3.5 米（敌骑 5 米）时换双手剑或斧。8 米内无敌人时尝试换回盾牌和投掷或单手武器。停止射击时，脱离近身范围即优先单手配盾。换装有冷却。")]
 	public bool PreferTwoHanded
 	{
 		get
@@ -135,7 +135,7 @@ internal sealed class SoldierBehaviorTweaksSettings : AttributeGlobalSettings<So
 	}
 
 	[SettingPropertyGroup("部队行为微调")]
-	[SettingPropertyBool("强制避用纯戳刺长杆", Order = 5, RequireRestart = false, HintText = "开启后，步兵在有可挥砍武器时会尽量不用纯戳刺长杆；关闭后保留遇骑兵用长杆、遇步兵换挥砍的自动切换。（骑兵除外）")]
+	[SettingPropertyBool("强制避用纯戳刺长杆", Order = 5, RequireRestart = false, HintText = "开启后，步兵在有可挥砍武器时会尽量不用纯戳刺长杆；关闭后交由游戏 AI 选择。（骑兵除外）")]
 	public bool DiscourageThrustPolearm
 	{
 		get
@@ -279,7 +279,7 @@ internal sealed class SoldierBehaviorTweaksSettings : AttributeGlobalSettings<So
 	}
 
 	[SettingPropertyGroup("部队行为微调")]
-	[SettingPropertyBool("蹲伏控制", Order = 13, RequireRestart = false, HintText = "允许使用编队蹲伏快捷键。关闭后不再对任何士兵应用蹲伏状态。")]
+	[SettingPropertyBool("蹲伏控制", Order = 13, RequireRestart = false, HintText = "可在战斗中切换。关闭后清除蹲伏命令，解除本 Mod 施加的蹲伏，重新开启后需重新下令。")]
 	public bool EnableCrouchToggle
 	{
 		get

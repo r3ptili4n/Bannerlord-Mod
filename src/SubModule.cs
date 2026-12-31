@@ -40,15 +40,8 @@ public class SubModule : MBSubModuleBase
 		mission.AddMissionBehavior(new BannerBearerDefenseGuard());
 		mission.AddMissionBehavior(new BannerPickupBehavior());
 		mission.AddMissionBehavior(new AutoMeleeWeaponSwitch());
-		if (IsCrouchToggleEnabled())
-		{
-			mission.AddMissionBehavior(new CrouchToggleBehavior());
-		}
-		else
-		{
-			Debug.Print("[SoldierBehaviorTweaks] CrouchToggleBehavior disabled by setting", 0, (DebugColor)12, 17592186044416uL);
-			DiagnosticLog.Write("SUBMODULE", "CrouchToggleBehavior disabled by setting");
-		}
+		// Keep the listener alive so MCM can enable crouching during this battle.
+		mission.AddMissionBehavior(new CrouchToggleBehavior());
 		mission.AddMissionBehavior(new SiegeOptimizationBehavior());
 	}
 
@@ -70,10 +63,5 @@ public class SubModule : MBSubModuleBase
 	private static bool IsCrouchedCapsuleTweakerEnabled()
 	{
 		return Settings?.EnableCrouchedCapsuleTweaker ?? true;
-	}
-
-	private static bool IsCrouchToggleEnabled()
-	{
-		return Settings?.EnableCrouchToggle ?? true;
 	}
 }

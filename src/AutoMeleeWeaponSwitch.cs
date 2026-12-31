@@ -15,8 +15,6 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 
 	private int _tickCount;
 
-	private const float MeleeRange = 2f;
-
 	private const float TwoHandedSwitchRange = 3.5f;
 
 	private const float TwoHandedReleaseRange = 8f;
@@ -25,26 +23,15 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 
 	private bool? _isCombatMission;
 
-	private bool? _conflictModDetected;
-
-	private readonly Dictionary<int, EquipmentIndex> _throwNoMeleeFixed = new Dictionary<int, EquipmentIndex>();
+	private readonly Dictionary<Agent, float> _suppressedPolearms = new();
+	private readonly List<int> _candidates = new();
+	private int _nextCandidate;
 
 	private readonly List<(Vec2 Position, Team Team)> _cavalryCache = new List<(Vec2, Team)>();
 
 	private readonly Dictionary<int, float> _lastSwitchTime = new Dictionary<int, float>();
 
-	private readonly Dictionary<int, float> _lastPreferTwoHandedSwitchTime = new Dictionary<int, float>();
-
-	private readonly Dictionary<int, TwoHandedPreferenceState> _twoHandedPreferenceStates = new Dictionary<int, TwoHandedPreferenceState>();
-
-	private sealed class TwoHandedPreferenceState
-	{
-		public bool Active;
-
-		public bool LockedUntilExit;
-	}
-
-	private const float SwitchCooldown = 12f;
+	private readonly Dictionary<int, WeaponPreference> _preferences = new();
 
 	private const int MaxPreferTwoHandedSwitchesPerTick = 8;
 
@@ -67,13 +54,8 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 	{
 		WeaponClass.OneHandedSword,
 		WeaponClass.OneHandedAxe,
+		WeaponClass.Mace,
 		WeaponClass.OneHandedPolearm
-	};
-
-	private static readonly HashSet<WeaponClass> PreferTwoHandedClasses = new HashSet<WeaponClass>
-	{
-		WeaponClass.TwoHandedSword,
-		WeaponClass.TwoHandedAxe
 	};
 
 	private static readonly HashSet<WeaponClass> ShieldClasses = new HashSet<WeaponClass>
@@ -92,9 +74,6 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 
 	private static bool HasAnyUsageClass(MissionWeapon weapon, HashSet<WeaponClass> classes)
 	{
-		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0018: Unknown result type (might be due to invalid IL or missing references)
 		int usageCountSafe = GetUsageCountSafe(weapon);
 		for (int i = 0; i < usageCountSafe; i++)
 		{
@@ -109,25 +88,21 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 
 	private static bool IsTwoHandedWeapon(MissionWeapon weapon)
 	{
-		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
 		return HasAnyUsageClass(weapon, TwoHandedClasses);
 	}
 
 	private static bool IsThrowingWeapon(MissionWeapon weapon)
 	{
-		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
 		return HasAnyUsageClass(weapon, ThrowingClasses);
 	}
 
 	private static bool IsRangedWeapon(MissionWeapon weapon)
 	{
-		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
 		return HasAnyUsageClass(weapon, RangedClasses);
 	}
 
 	private static bool IsShield(MissionWeapon weapon)
 	{
-		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
 		return HasAnyUsageClass(weapon, ShieldClasses);
 	}
 
@@ -138,7 +113,9 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 			return;
 		}
 		SoldierBehaviorTweaksSettings? instance = GlobalSettings<SoldierBehaviorTweaksSettings>.Instance;
-		if (instance != null && instance.DiscourageThrustPolearm && (!instance.FriendOnlyDiscourageThrustPolearm || agent.Team == null || agent.Team.IsPlayerAlly))
+		if (instance?.DiscourageThrustPolearm == true &&
+			MissionBehaviorHelper.Strategy(Mission, instance) != ConflictStrategy.Yield &&
+			(!instance.FriendOnlyDiscourageThrustPolearm || agent.Team?.IsPlayerAlly == true))
 		{
 			MissionEquipment equipment = agent.Equipment;
 			if (equipment != null && HasThrustOnlyPolearm(equipment) && HasBetterThanThrustPolearm(equipment))
@@ -150,61 +127,30 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 
 	public override void OnMissionTick(float dt)
 	{
-		//IL_027a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_027f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0283: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0156: Unknown result type (might be due to invalid IL or missing references)
-		//IL_015b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_015f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0291: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03ff: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02c6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0386: Unknown result type (might be due to invalid IL or missing references)
-		//IL_038b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0391: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02f2: Unknown result type (might be due to invalid IL or missing references)
-		//IL_02f4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03ac: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03b1: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03b6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03b8: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03bb: Invalid comparison between Unknown and I4
-		//IL_02fb: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03bf: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03c7: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03c9: Unknown result type (might be due to invalid IL or missing references)
-		//IL_03cd: Unknown result type (might be due to invalid IL or missing references)
-		//IL_046c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0312: Unknown result type (might be due to invalid IL or missing references)
-		//IL_032d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_04a4: Unknown result type (might be due to invalid IL or missing references)
-		//IL_04a6: Unknown result type (might be due to invalid IL or missing references)
-		//IL_04ab: Unknown result type (might be due to invalid IL or missing references)
-		//IL_04ad: Unknown result type (might be due to invalid IL or missing references)
-		//IL_04b0: Invalid comparison between Unknown and I4
-		//IL_04b4: Unknown result type (might be due to invalid IL or missing references)
 		Mission mission = base.Mission;
 		if (mission == null || mission.MissionEnded || !mission.IsLoadingFinished || !IsCombatMission())
 		{
 			return;
 		}
 		_elapsed += dt;
-		if (_elapsed < 0.75f)
+		if (_elapsed < CheckInterval)
 		{
 			return;
 		}
 		_elapsed = 0f;
 		SoldierBehaviorTweaksSettings? instance = GlobalSettings<SoldierBehaviorTweaksSettings>.Instance;
-		if (instance != null && instance.ConflictStrategy == ConflictStrategy.Yield)
+		var strategy = MissionBehaviorHelper.Strategy(mission, instance);
+		if (strategy == ConflictStrategy.Yield || instance?.PreferTwoHanded != true)
+			_preferences.Clear();
+		if (_suppressedPolearms.Count > 0)
 		{
-			if (!_conflictModDetected.HasValue)
-			{
-				_conflictModDetected = MissionBehaviorHelper.IsConflictModActive(mission);
-			}
-			if (_conflictModDetected.Value)
-			{
-				return;
-			}
+			try { RestorePolearms(instance, strategy); }
+			catch (Exception ex) { DiagnosticLog.Exception("RESTORE_POLEARM", ex); }
+		}
+		if (strategy == ConflictStrategy.Yield)
+		{
+			_lastSwitchTime.Clear();
+			return;
 		}
 		AgentMarkingSystem missionBehavior = mission.GetMissionBehavior<AgentMarkingSystem>();
 		if (missionBehavior == null)
@@ -213,112 +159,41 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 		}
 		try
 		{
-			bool flag = instance?.PreferTwoHanded ?? false;
-			bool flag2 = instance?.DiscourageThrustPolearm ?? false;
-			bool flag3 = instance?.EnableThrowNoMelee ?? true;
-			bool flag4 = instance?.FriendOnlyThrowNoMelee ?? false;
-			bool friendOnlyPreferTwoHanded = instance?.FriendOnlyPreferTwoHanded ?? false;
-			bool flag5 = instance?.FriendOnlyDiscourageThrustPolearm ?? false;
-			_cavalryCache.Clear();
-			Vec3 position;
-			if (flag && missionBehavior.TwoHandedShieldAgentIndices.Count > 0)
+			if (instance?.PreferTwoHanded == true && missionBehavior.TwoHandedShieldAgentIndices.Count > 0)
+				UpdatePreferences(mission, missionBehavior, instance, strategy);
+			foreach (int index in missionBehavior.WeaponRelevantAgentIndices)
 			{
-				int num = 0;
-				foreach (int cavalryAgentIndex in missionBehavior.CavalryAgentIndices)
-				{
-					Agent val = mission.FindAgentWithIndex(cavalryAgentIndex);
-					if (val != null && val.IsActive() && val.Team != null && val.HasMount)
-					{
-						List<(Vec2 Position, Team Team)> cavalryCache = _cavalryCache;
-						position = val.Position;
-						cavalryCache.Add((position.AsVec2, val.Team));
-					}
-				}
-				foreach (int twoHandedShieldAgentIndex in missionBehavior.TwoHandedShieldAgentIndices)
-				{
-					Agent val2 = mission.FindAgentWithIndex(twoHandedShieldAgentIndex);
-					if (val2 != null && val2.IsAIControlled && val2.IsActive() && !val2.IsMainAgent && !val2.HasMount)
-					{
-						MissionEquipment equipment = val2.Equipment;
-						if (equipment != null && num < 8 && TryMaintainPreferTwoHandedState(mission, val2, equipment, friendOnlyPreferTwoHanded))
-						{
-							num++;
-						}
-					}
-				}
-			}
-			foreach (int weaponRelevantAgentIndex in missionBehavior.WeaponRelevantAgentIndices)
-			{
-				Agent val3 = mission.FindAgentWithIndex(weaponRelevantAgentIndex);
-				if (val3 == null || !val3.IsAIControlled || !val3.IsActive() || val3.IsMainAgent)
-				{
+				Agent agent = mission.FindAgentWithIndex(index);
+				if (agent == null || !agent.IsActive() || !agent.IsAIControlled || agent.IsMainAgent)
 					continue;
-				}
-				MissionEquipment equipment2 = val3.Equipment;
-				if (equipment2 == null)
-				{
+
+				var equipment = agent.Equipment;
+				var slot = agent.GetPrimaryWieldedItemIndex();
+				if (equipment == null || !TryGetWeapon(equipment, slot, out var weapon))
 					continue;
-				}
-				EquipmentIndex val4 = val3.GetPrimaryWieldedItemIndex();
-				if (!TryGetWeapon(equipment2, val4, out var weapon))
+				if (IsThrowingWeapon(weapon) && instance?.EnableThrowNoMelee != false &&
+					(instance?.FriendOnlyThrowNoMelee != true || agent.Team?.IsPlayerAlly == true))
 				{
+					int usage = FindUsageIndex(weapon, ThrowingClasses);
+					if (usage >= 0 && !IsCurrentUsageIndex(weapon, usage) &&
+						SetMainHandUsage(agent, slot, usage) && DiagnosticLog.CanWrite)
+						DiagnosticLog.AgentEvent("THROW_NO_MELEE", mission, agent, $"ranged slot={slot} usage={usage}");
+				}
+				if (instance?.DiscourageThrustPolearm != true || agent.HasMount ||
+					(instance.FriendOnlyDiscourageThrustPolearm && agent.Team?.IsPlayerAlly != true) ||
+					!HasThrustOnlyPolearm(equipment) || !HasBetterThanThrustPolearm(equipment))
 					continue;
-				}
-				if (IsThrowingWeapon(weapon))
-				{
-					bool flag6 = flag3;
-					if (flag4 && val3.Team != null && !val3.Team.IsPlayerAlly)
-					{
-						flag6 = false;
-					}
-					if (flag6)
-					{
-						int num2 = FindUsageIndex(weapon, ThrowingClasses);
-						if (num2 >= 0)
-						{
-							bool num3 = _throwNoMeleeFixed.TryGetValue(val3.Index, out var value) && value == val4;
-							bool flag7 = IsCurrentUsageIndex(weapon, num2);
-							if (!num3 || !flag7)
-							{
-								bool flag8 = flag7 || SetMainHandUsage(val3, val4, num2);
-								_throwNoMeleeFixed[val3.Index] = val4;
-								if (!flag7 & flag8)
-								{
-									DiagnosticLog.AgentEvent("THROW_NO_MELEE", mission, val3, "force throwing ranged usage slot=" + ((object)val4/*cast due to constrained. prefix*/).ToString() + " usage=" + num2);
-								}
-							}
-						}
-					}
-					// Native AI decides when to switch from a throwing weapon to a melee slot.
-					// SBT only keeps the throwing weapon in ranged usage instead of forcing slot swaps.
-				}
-				else if (!IsThrowingWeapon(weapon))
-				{
-					_throwNoMeleeFixed.Remove(val3.Index);
-				}
-				if (!flag2 || val3.HasMount || (flag5 && val3.Team != null && !val3.Team.IsPlayerAlly))
-				{
+
+				SuppressPolearmSelection(agent);
+				if (!IsThrustOnlyPolearm(weapon) || (_lastSwitchTime.TryGetValue(index, out var last) && mission.CurrentTime - last < 3f))
 					continue;
-				}
-				bool flag10 = HasThrustOnlyPolearm(equipment2) && HasBetterThanThrustPolearm(equipment2);
-				if (flag10)
+				var alternate = FindBetterThanThrustPolearm(equipment, slot);
+				if (alternate != EquipmentIndex.None && SwitchToSlot(agent, alternate))
 				{
-					SuppressPolearmSelection(val3);
-				}
-				if (!IsThrustOnlyPolearm(weapon) || (_lastSwitchTime.TryGetValue(val3.Index, out var value2) && !(mission.CurrentTime - value2 >= 3f)) || !flag10)
-				{
-					continue;
-				}
-				EquipmentIndex val6 = FindBetterThanThrustPolearm(equipment2, val4);
-				if ((int)val6 != -1)
-				{
-					bool flag11 = SwitchToSlot(val3, val6);
-					SuppressPolearmSelection(val3);
-					_lastSwitchTime[val3.Index] = mission.CurrentTime;
-					if (flag11)
-					{
-						DiagnosticLog.AgentEvent("POLEARM", mission, val3, "switched away from thrust-only polearm to slot=" + ((object)val6/*cast due to constrained. prefix*/).ToString());
-					}
+					SuppressPolearmSelection(agent);
+					_lastSwitchTime[index] = mission.CurrentTime;
+					if (DiagnosticLog.CanWrite)
+						DiagnosticLog.AgentEvent("POLEARM", mission, agent, $"switched to slot={alternate}");
 				}
 			}
 		}
@@ -334,143 +209,148 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 		}
 	}
 
-	private bool CanSwitchPreferTwoHandedNow(Mission mission, Agent agent)
+	private void UpdatePreferences(Mission mission, AgentMarkingSystem marks,
+		SoldierBehaviorTweaksSettings settings, ConflictStrategy strategy)
 	{
-		if (mission == null || agent == null)
+		_cavalryCache.Clear();
+		foreach (int index in marks.CavalryAgentIndices)
 		{
-			return false;
+			var rider = mission.FindAgentWithIndex(index);
+			if (rider != null && rider.IsActive() && rider.Team != null && rider.HasMount)
+				_cavalryCache.Add((rider.Position.AsVec2, rider.Team));
 		}
-		if (_lastPreferTwoHandedSwitchTime.TryGetValue(agent.Index, out var value) && mission.CurrentTime - value < SwitchCooldown)
+
+		// Resume after the last processed soldier so repeated conflicts cannot starve later units.
+		_candidates.Clear();
+		_candidates.AddRange(marks.TwoHandedShieldAgentIndices);
+		int budget = MaxPreferTwoHandedSwitchesPerTick;
+		for (int n = 0; n < _candidates.Count && budget > 0; n++)
 		{
-			return false;
+			int index = _candidates[_nextCandidate % _candidates.Count];
+			_nextCandidate = (_nextCandidate + 1) % _candidates.Count;
+			Agent? agent = mission.FindAgentWithIndex(index);
+			if (agent == null || !agent.IsActive() || !agent.IsAIControlled || agent.IsMainAgent ||
+				agent.HasMount || agent.Team == null || agent.Banner != null || agent.IsUsingGameObject ||
+				(settings.FriendOnlyPreferTwoHanded && !agent.Team.IsPlayerAlly))
+			{
+				_preferences.Remove(index);
+				continue;
+			}
+			try
+			{
+				if (MaintainPreference(mission, agent, settings, strategy))
+					budget--;
+			}
+			catch (Exception ex)
+			{
+				DiagnosticLog.Exception("PREFER2H", ex);
+			}
 		}
+	}
+
+	private bool MaintainPreference(Mission mission, Agent agent, SoldierBehaviorTweaksSettings settings,
+		ConflictStrategy strategy)
+	{
+		var equipment = agent.Equipment;
+		var main = agent.GetPrimaryWieldedItemIndex();
+		var off = agent.GetOffhandWieldedItemIndex();
+		if (equipment == null || !TryGetWeapon(equipment, main, out var current))
+			return false;
+		bool shieldEquipped = false;
+		if (off != EquipmentIndex.None)
+		{
+			if (!TryGetWeapon(equipment, off, out var held) || !IsShield(held))
+				return false;
+			shieldEquipped = held.HitPoints > 0;
+		}
+
+		bool twoHanded = IsUsageClass(current, current.CurrentUsageIndex, TwoHandedClasses);
+		bool near = HasEnemyInsideRange(mission, agent, TwoHandedSwitchRange);
+		bool inRange = near || HasEnemyInsideRange(mission, agent, TwoHandedReleaseRange);
+		bool hold = agent.Formation?.FiringOrder.OrderEnum == RangedWeaponUsageOrderEnum.HoldYourFire;
+		if (!_preferences.TryGetValue(agent.Index, out var state))
+			_preferences.Add(agent.Index, state = new WeaponPreference());
+		var action = state.Decide(near, inRange, hold, twoHanded, shieldEquipped, strategy, mission.CurrentTime);
+		if (action == WeaponAction.Keep)
+			return false;
+
+		if (action == WeaponAction.Attack)
+		{
+			int usage = FindUsageIndex(current, TwoHandedClasses);
+			var slot = usage >= 0 ? main : FindTwoHandedUpgrade(equipment, main);
+			if (!TryGetWeapon(equipment, slot, out var attack))
+				return false;
+			usage = FindUsageIndex(attack, TwoHandedClasses);
+			if (usage < 0)
+				return false;
+			agent.EnforceShieldUsage(UsageDirection.None);
+			if (!SwitchToSlot(agent, slot, usage))
+				return false;
+		}
+		else
+		{
+			// Do not interrupt an archer firing at will, or displace a banner or another offhand item.
+			if (IsRangedWeapon(current) && !hold)
+				return false;
+			bool avoidThrust = settings.DiscourageThrustPolearm &&
+				(!settings.FriendOnlyDiscourageThrustPolearm || agent.Team.IsPlayerAlly);
+			if (!TryEquipShield(agent, equipment, main, off, hold, avoidThrust))
+				return false;
+		}
+		state.Issued(action, mission.CurrentTime);
+		if (DiagnosticLog.CanWrite)
+			DiagnosticLog.AgentEvent("PREFER2H", mission, agent, action + " holdFire=" + hold);
 		return true;
 	}
 
-	private void MarkPreferTwoHandedSwitch(Mission mission, Agent agent)
+	private static bool TryEquipShield(Agent agent, MissionEquipment equipment, EquipmentIndex main,
+		EquipmentIndex off, bool hold, bool avoidThrust)
 	{
-		if (mission != null && agent != null)
+		EquipmentIndex shield = EquipmentIndex.None, weapon = EquipmentIndex.None;
+		int usage = -1, best = -1;
+		for (var slot = EquipmentIndex.Weapon0; slot <= EquipmentIndex.Weapon3; slot++)
 		{
-			_lastPreferTwoHandedSwitchTime[agent.Index] = mission.CurrentTime;
+			if (!TryGetWeapon(equipment, slot, out var candidate))
+				continue;
+			if (IsShield(candidate))
+			{
+				if (WeaponPreference.UseShield(candidate.HitPoints, shield != EquipmentIndex.None, slot == off))
+					shield = slot;
+				continue;
+			}
+			bool throwable = IsThrowingWeapon(candidate);
+			if (IsRangedWeapon(candidate) ||
+				(!throwable && avoidThrust && IsThrustOnlyPolearm(candidate)))
+				continue;
+			var classes = throwable ? ThrowingClasses : OneHandedClasses;
+			for (int index = 0; index < candidate.WeaponsCount; index++)
+			{
+				var data = GetUsageSafe(candidate, index);
+				if (data == null || !classes.Contains(data.WeaponClass))
+					continue;
+				bool oneHanded = (data.WeaponFlags & WeaponFlags.NotUsableWithOneHand) == 0;
+				int score = WeaponPreference.DefenseScore(throwable, hold, slot == main, throwable ? candidate.Amount : 1, oneHanded);
+				if (score > best)
+				{
+					best = score;
+					weapon = slot;
+					usage = index;
+				}
+			}
 		}
+		if (weapon == EquipmentIndex.None || shield == EquipmentIndex.None)
+			return false;
+		if (weapon != main || !IsCurrentUsageIndex(equipment[main], usage))
+		{
+			if (!SwitchToSlot(agent, weapon, usage))
+				return false;
+		}
+		agent.SetWieldedItemIndexAsClient(HandIndex.OffHand, shield, true, false, usage);
+		return true;
 	}
 
-	private bool TryMaintainPreferTwoHandedState(Mission mission, Agent agent, MissionEquipment equipment, bool friendOnlyPreferTwoHanded)
+	private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 	{
-		if (mission == null || agent == null || equipment == null)
-		{
-			return false;
-		}
-		if (agent.HasMount || (friendOnlyPreferTwoHanded && agent.Team != null && !agent.Team.IsPlayerAlly))
-		{
-			_twoHandedPreferenceStates.Remove(agent.Index);
-			return false;
-		}
-		try
-		{
-			bool near = HasEnemyInsideRange(mission, agent, TwoHandedSwitchRange);
-			bool withinRelease = near || HasEnemyInsideRange(mission, agent, TwoHandedReleaseRange);
-			_twoHandedPreferenceStates.TryGetValue(agent.Index, out var state);
-			if (state != null && state.Active)
-			{
-				bool stillTwoHanded = false;
-				EquipmentIndex currentSlot = agent.GetPrimaryWieldedItemIndex();
-				if (TryGetWeapon(equipment, currentSlot, out var currentWeapon))
-				{
-					int currentUsage = FindUsageIndex(currentWeapon, PreferTwoHandedClasses);
-					stillTwoHanded = currentUsage >= 0 && IsCurrentUsageIndex(currentWeapon, currentUsage);
-				}
-				if (!stillTwoHanded)
-				{
-					state.Active = false;
-					state.LockedUntilExit = true;
-					_twoHandedPreferenceStates[agent.Index] = state;
-					return false;
-				}
-				if (!withinRelease)
-				{
-					_twoHandedPreferenceStates.Remove(agent.Index);
-				}
-				return false;
-			}
-			if (state != null && state.LockedUntilExit)
-			{
-				if (!withinRelease)
-				{
-					_twoHandedPreferenceStates.Remove(agent.Index);
-				}
-				return false;
-			}
-			if (!near || !CanSwitchPreferTwoHandedNow(mission, agent))
-			{
-				return false;
-			}
-			EquipmentIndex primaryWieldedItemIndex = agent.GetPrimaryWieldedItemIndex();
-			if (!TryGetWeapon(equipment, primaryWieldedItemIndex, out var weapon))
-			{
-				return false;
-			}
-			int num = FindUsageIndex(weapon, PreferTwoHandedClasses);
-			if (num >= 0)
-			{
-				if (IsCurrentUsageIndex(weapon, num))
-				{
-					_twoHandedPreferenceStates[agent.Index] = new TwoHandedPreferenceState
-					{
-						Active = true
-					};
-					return false;
-				}
-				agent.EnforceShieldUsage(UsageDirection.None);
-				bool flag = SwitchToSlot(agent, primaryWieldedItemIndex, num);
-				if (flag)
-				{
-					MarkPreferTwoHandedSwitch(mission, agent);
-					_twoHandedPreferenceStates[agent.Index] = new TwoHandedPreferenceState
-					{
-						Active = true
-					};
-					DiagnosticLog.AgentEvent("PREFER2H_TWOHANDED", mission, agent, "near enemy, set current slot two-handed usage slot=" + ((object)primaryWieldedItemIndex).ToString() + " usage=" + num);
-				}
-				return flag;
-			}
-			EquipmentIndex val = FindTwoHandedUpgrade(equipment, primaryWieldedItemIndex);
-			if ((int)val != -1 && TryGetWeapon(equipment, val, out var weapon2))
-			{
-				int num2 = FindUsageIndex(weapon2, PreferTwoHandedClasses);
-				if (num2 >= 0)
-				{
-					agent.EnforceShieldUsage(UsageDirection.None);
-					bool flag2 = SwitchToSlot(agent, val, num2);
-					if (flag2)
-					{
-						MarkPreferTwoHandedSwitch(mission, agent);
-						_twoHandedPreferenceStates[agent.Index] = new TwoHandedPreferenceState
-						{
-							Active = true
-						};
-						DiagnosticLog.AgentEvent("PREFER2H_TWOHANDED", mission, agent, "near enemy, switch slot=" + ((object)val).ToString() + " usage=" + num2);
-					}
-					return flag2;
-				}
-			}
-			return false;
-		}
-		catch (Exception ex)
-		{
-			Debug.Print("[SoldierBehaviorTweaks] Prefer two-handed maintain error: " + ex.Message, 0, (DebugColor)12, 17592186044416uL);
-			DiagnosticLog.Exception("PREFER2H", ex);
-			return false;
-		}
-	}
-private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
-	{
-		//IL_005e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0063: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0066: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0043: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0047: Unknown result type (might be due to invalid IL or missing references)
 		if (mission == null || agent == null || agent.Team == null)
 		{
 			return false;
@@ -491,84 +371,14 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 		{
 			return true;
 		}
-		return HasNearbyEnemyCavalry(agent, Math.Max(range, 5f));
-	}
-
-	private static void RefreshAgentAiAfterStateChange(Agent agent)
-	{
-		//IL_0011: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0017: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001c: Unknown result type (might be due to invalid IL or missing references)
-		try
-		{
-			Formation formation = agent.Formation;
-			if (formation != null)
-			{
-				AgentComponentExtensions.RefreshBehaviorValues(agent, formation.GetReadonlyMovementOrderReference().OrderEnum, formation.ArrangementOrder.OrderEnum);
-			}
-		}
-		catch
-		{
-		}
-	}
-
-	private static EquipmentIndex FindBestMeleeSlot(MissionEquipment eq, EquipmentIndex excludeSlot, bool preferTwoHanded, bool discourageThrust)
-	{
-		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0003: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0054: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0056: Invalid comparison between Unknown and I4
-		//IL_0006: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0007: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0058: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0050: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0052: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0053: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0015: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0025: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0030: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004c: Invalid comparison between Unknown and I4
-		//IL_003b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0048: Unknown result type (might be due to invalid IL or missing references)
-		EquipmentIndex val = EquipmentIndex.None;
-		for (EquipmentIndex val2 = EquipmentIndex.Weapon0; (int)val2 <= 3; val2 = (EquipmentIndex)(val2 + 1))
-		{
-			if (val2 != excludeSlot && TryGetWeapon(eq, val2, out var weapon) && !IsThrowingWeapon(weapon) && !IsRangedWeapon(weapon) && !IsShield(weapon) && (!discourageThrust || !IsThrustOnlyPolearm(weapon)))
-			{
-				if (preferTwoHanded && HasAnyUsageClass(weapon, PreferTwoHandedClasses))
-				{
-					return val2;
-				}
-				if ((int)val == -1)
-				{
-					val = val2;
-				}
-			}
-		}
-		return val;
+		return HasNearbyEnemyCavalry(agent, Math.Max(range, CavalryDetectionRange));
 	}
 
 	private static EquipmentIndex FindTwoHandedUpgrade(MissionEquipment eq, EquipmentIndex currentSlot)
 	{
-		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0026: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0028: Invalid comparison between Unknown and I4
-		//IL_0004: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0005: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0022: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0024: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0025: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0009: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0013: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0020: Unknown result type (might be due to invalid IL or missing references)
 		for (EquipmentIndex val = EquipmentIndex.Weapon0; (int)val <= 3; val = (EquipmentIndex)(val + 1))
 		{
-			if (val != currentSlot && TryGetWeapon(eq, val, out var weapon) && HasAnyUsageClass(weapon, PreferTwoHandedClasses))
+			if (val != currentSlot && TryGetWeapon(eq, val, out var weapon) && HasAnyUsageClass(weapon, TwoHandedClasses))
 			{
 				return val;
 			}
@@ -578,9 +388,6 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 
 	private static int FindUsageIndex(MissionWeapon weapon, HashSet<WeaponClass> classes)
 	{
-		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0018: Unknown result type (might be due to invalid IL or missing references)
 		int usageCountSafe = GetUsageCountSafe(weapon);
 		for (int i = 0; i < usageCountSafe; i++)
 		{
@@ -595,24 +402,6 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 
 	private static EquipmentIndex FindBetterThanThrustPolearm(MissionEquipment eq, EquipmentIndex currentSlot)
 	{
-		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0005: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0053: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0055: Invalid comparison between Unknown and I4
-		//IL_0008: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0009: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0057: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0051: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0052: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0017: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
-		//IL_002f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0037: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004e: Unknown result type (might be due to invalid IL or missing references)
 		EquipmentIndex result = EquipmentIndex.None;
 		int num = -1;
 		for (EquipmentIndex val = EquipmentIndex.Weapon0; (int)val <= 3; val = (EquipmentIndex)(val + 1))
@@ -632,17 +421,6 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 
 	private static bool HasBetterThanThrustPolearm(MissionEquipment eq)
 	{
-		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0035: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0037: Invalid comparison between Unknown and I4
-		//IL_0005: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0031: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0033: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0034: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0017: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
 		for (EquipmentIndex val = EquipmentIndex.Weapon0; (int)val <= 3; val = (EquipmentIndex)(val + 1))
 		{
 			if (TryGetWeapon(eq, val, out var weapon) && !IsThrowingWeapon(weapon) && !IsRangedWeapon(weapon) && !IsShield(weapon) && !IsThrustOnlyPolearm(weapon))
@@ -655,14 +433,6 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 
 	private static bool HasThrustOnlyPolearm(MissionEquipment eq)
 	{
-		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001d: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001f: Invalid comparison between Unknown and I4
-		//IL_0005: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0019: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000f: Unknown result type (might be due to invalid IL or missing references)
 		for (EquipmentIndex val = EquipmentIndex.Weapon0; (int)val <= 3; val = (EquipmentIndex)(val + 1))
 		{
 			if (TryGetWeapon(eq, val, out var weapon) && IsThrustOnlyPolearm(weapon))
@@ -675,12 +445,6 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 
 	private static bool IsThrustOnlyPolearm(MissionWeapon weapon)
 	{
-		//IL_0004: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000f: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0025: Invalid comparison between Unknown and I4
-		//IL_0029: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0030: Invalid comparison between Unknown and I4
 		bool flag = false;
 		bool flag2 = false;
 		int usageCountSafe = GetUsageCountSafe(weapon);
@@ -705,10 +469,6 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 
 	private static bool SwitchToSlot(Agent agent, EquipmentIndex slot, int usageIndex = -1)
 	{
-		//IL_0028: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0034: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0043: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004c: Unknown result type (might be due to invalid IL or missing references)
 		if (agent == null || !agent.IsActive() || !agent.IsAIControlled || agent.IsMainAgent)
 		{
 			return false;
@@ -730,9 +490,6 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 
 	private static bool SetMainHandUsage(Agent agent, EquipmentIndex slot, int usageIndex)
 	{
-		//IL_0028: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0034: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0043: Unknown result type (might be due to invalid IL or missing references)
 		if (agent == null || !agent.IsActive() || !agent.IsAIControlled || agent.IsMainAgent)
 		{
 			return false;
@@ -753,10 +510,6 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 
 	private static int NormalizeUsageIndex(MissionWeapon weapon, int requestedUsageIndex)
 	{
-		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0012: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001d: Unknown result type (might be due to invalid IL or missing references)
 		if (IsUsageIndexValid(weapon, requestedUsageIndex))
 		{
 			return requestedUsageIndex;
@@ -775,18 +528,6 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 
 	private static bool TryGetWeapon(MissionEquipment equipment, EquipmentIndex slot, out MissionWeapon weapon)
 	{
-		//IL_0001: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0006: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0036: Unknown result type (might be due to invalid IL or missing references)
-		//IL_003b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000e: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0010: Invalid comparison between Unknown and I4
-		//IL_0012: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0014: Invalid comparison between Unknown and I4
-		//IL_001b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_001c: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0021: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0027: Unknown result type (might be due to invalid IL or missing references)
 		weapon = MissionWeapon.Invalid;
 		if (equipment == null || (int)slot < 0 || (int)slot > 3)
 		{
@@ -830,7 +571,6 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 
 	private static bool IsUsageIndexValid(MissionWeapon weapon, int usageIndex)
 	{
-		//IL_0005: Unknown result type (might be due to invalid IL or missing references)
 		if (usageIndex >= 0)
 		{
 			return usageIndex < GetUsageCountSafe(weapon);
@@ -840,7 +580,6 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 
 	private static WeaponComponentData? GetUsageSafe(MissionWeapon weapon, int usageIndex)
 	{
-		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
 		if (!IsUsageIndexValid(weapon, usageIndex))
 		{
 			return null;
@@ -857,8 +596,6 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 
 	private static bool IsUsageClass(MissionWeapon weapon, int usageIndex, HashSet<WeaponClass> classes)
 	{
-		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000d: Unknown result type (might be due to invalid IL or missing references)
 		WeaponComponentData? usageSafe = GetUsageSafe(weapon, usageIndex);
 		if (usageSafe != null)
 		{
@@ -869,8 +606,6 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 
 	private static bool IsCurrentUsageIndex(MissionWeapon weapon, int usageIndex)
 	{
-		//IL_0000: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0009: Unknown result type (might be due to invalid IL or missing references)
 		if (IsUsageIndexValid(weapon, usageIndex))
 		{
 			return weapon.CurrentUsageIndex == usageIndex;
@@ -878,29 +613,47 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 		return false;
 	}
 
-	private static void SuppressPolearmSelection(Agent agent)
+	private void SuppressPolearmSelection(Agent agent)
 	{
 		if (agent != null && agent.IsActive() && agent.IsAIControlled && !agent.IsMainAgent)
 		{
 			AgentDrivenProperties agentDrivenProperties = agent.AgentDrivenProperties;
 			if (agentDrivenProperties != null && !(agentDrivenProperties.AiWeaponFavorMultiplierPolearm <= 0f))
 			{
-				agentDrivenProperties.AiWeaponFavorMultiplierPolearm = 0f;
+				_suppressedPolearms[agent] = agentDrivenProperties.AiWeaponFavorMultiplierPolearm;
+				agentDrivenProperties.AiWeaponFavorMultiplierPolearm = ThrustPolearmFavorMultiplier;
 				agent.UpdateCustomDrivenProperties();
 				agent.InvalidateAIWeaponSelections();
 			}
 		}
 	}
 
+	private void RestorePolearms(SoldierBehaviorTweaksSettings? settings, ConflictStrategy strategy)
+	{
+		List<Agent>? release = null;
+		foreach (var pair in _suppressedPolearms)
+		{
+			Agent agent = pair.Key;
+			bool active = agent.IsActive();
+			if (active && agent.IsAIControlled && !agent.IsMainAgent && !agent.HasMount && strategy != ConflictStrategy.Yield &&
+				settings?.DiscourageThrustPolearm == true &&
+				(!settings.FriendOnlyDiscourageThrustPolearm || agent.Team?.IsPlayerAlly == true))
+				continue;
+			(release ??= new List<Agent>()).Add(agent);
+			if (active && agent.AgentDrivenProperties?.AiWeaponFavorMultiplierPolearm == ThrustPolearmFavorMultiplier)
+			{
+				agent.AgentDrivenProperties.AiWeaponFavorMultiplierPolearm = pair.Value;
+				agent.UpdateCustomDrivenProperties();
+				agent.InvalidateAIWeaponSelections();
+			}
+		}
+		if (release != null)
+			foreach (Agent agent in release)
+				_suppressedPolearms.Remove(agent);
+	}
+
 	private bool HasNearbyEnemyCavalry(Agent agent, float range)
 	{
-		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0010: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0013: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0018: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0033: Unknown result type (might be due to invalid IL or missing references)
-		//IL_0038: Unknown result type (might be due to invalid IL or missing references)
-		//IL_004e: Unknown result type (might be due to invalid IL or missing references)
 		if (agent.Team == null)
 		{
 			return false;
@@ -921,7 +674,7 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 
 	private bool IsCombatMission()
 	{
-		if (_isCombatMission.HasValue)
+		if (_isCombatMission == true)
 		{
 			return _isCombatMission.Value;
 		}
@@ -960,19 +713,6 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 		try
 		{
 			List<int> list = new List<int>();
-			foreach (KeyValuePair<int, EquipmentIndex> item in _throwNoMeleeFixed)
-			{
-				Agent val = mission.FindAgentWithIndex(item.Key);
-				if (val == null || !val.IsActive())
-				{
-					list.Add(item.Key);
-				}
-			}
-			foreach (int item2 in list)
-			{
-				_throwNoMeleeFixed.Remove(item2);
-			}
-			list.Clear();
 			foreach (KeyValuePair<int, float> item3 in _lastSwitchTime)
 			{
 				Agent val2 = mission.FindAgentWithIndex(item3.Key);
@@ -986,18 +726,14 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 				_lastSwitchTime.Remove(item4);
 			}
 			list.Clear();
-			foreach (KeyValuePair<int, float> item5 in _lastPreferTwoHandedSwitchTime)
+			foreach (int index in _preferences.Keys)
 			{
-				Agent val3 = mission.FindAgentWithIndex(item5.Key);
-				if (val3 == null || !val3.IsActive())
-				{
-					list.Add(item5.Key);
-				}
+				var agent = mission.FindAgentWithIndex(index);
+				if (agent == null || !agent.IsActive() || agent.HasMount || !agent.IsAIControlled)
+					list.Add(index);
 			}
-			foreach (int item6 in list)
-			{
-				_lastPreferTwoHandedSwitchTime.Remove(item6);
-			}
+			foreach (int index in list)
+				_preferences.Remove(index);
 		}
 		catch (Exception ex)
 		{
@@ -1008,8 +744,6 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 
 	public override void OnAgentRemoved(Agent affectedAgent, Agent affectorAgent, AgentState agentState, KillingBlow blow)
 	{
-		//IL_000a: Unknown result type (might be due to invalid IL or missing references)
-		//IL_000b: Unknown result type (might be due to invalid IL or missing references)
 		ClearAgentState(affectedAgent);
 		base.OnAgentRemoved(affectedAgent, affectorAgent, agentState, blow);
 	}
@@ -1024,19 +758,18 @@ private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
 	{
 		if (agent != null)
 		{
-			_throwNoMeleeFixed.Remove(agent.Index);
 			_lastSwitchTime.Remove(agent.Index);
-			_lastPreferTwoHandedSwitchTime.Remove(agent.Index);
-			_twoHandedPreferenceStates.Remove(agent.Index);
+			_preferences.Remove(agent.Index);
+			_suppressedPolearms.Remove(agent);
 		}
 	}
 
 	public override void OnRemoveBehavior()
 	{
-		_throwNoMeleeFixed.Clear();
 		_lastSwitchTime.Clear();
-		_lastPreferTwoHandedSwitchTime.Clear();
-		_twoHandedPreferenceStates.Clear();
+		_preferences.Clear();
+		_suppressedPolearms.Clear();
+		_candidates.Clear();
 		_cavalryCache.Clear();
 		DiagnosticLog.Write("MISSION", "AutoMeleeWeaponSwitch removed; state cleared");
 		base.OnRemoveBehavior();
