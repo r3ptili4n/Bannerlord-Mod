@@ -7,8 +7,35 @@ internal sealed class WeaponPreference
 {
 	private bool _engaged;
 	private bool _locked;
+	private bool _inMelee;
+	private bool _holdFire;
+	private bool _holdDefenseIssued;
+	private float _lastMeleeGrip = float.NegativeInfinity;
 	private float _lastAttack = float.NegativeInfinity;
 	private float _lastDefense = float.NegativeInfinity;
+
+	internal void ObserveOrder(bool holdFire)
+	{
+		if (holdFire == _holdFire)
+			return;
+		_holdFire = holdFire;
+		_lastMeleeGrip = float.NegativeInfinity;
+		_holdDefenseIssued = false;
+		if (holdFire)
+			_lastDefense = float.NegativeInfinity;
+	}
+
+	internal bool CanRequestHoldDefense => _holdFire && !_holdDefenseIssued && !_inMelee;
+
+	// Sample the conflict even when we yield. A periodic retry would just restart the loop.
+	internal bool TryRequestRanged(float now)
+	{
+		if (_holdFire)
+			return false;
+		bool first = now - _lastMeleeGrip >= 3f;
+		_lastMeleeGrip = now;
+		return first;
+	}
 
 	internal WeaponAction Decide(bool near, bool inRange, bool holdFire, bool twoHanded,
 		bool shieldEquipped, ConflictStrategy strategy, float now)
@@ -16,9 +43,18 @@ internal sealed class WeaponPreference
 		if (strategy == ConflictStrategy.Yield)
 			return WeaponAction.Keep;
 
+		ObserveOrder(holdFire);
 		bool priority = strategy == ConflictStrategy.Override;
+		if (near)
+			_inMelee = true;
 		if (!inRange)
 		{
+			if (_inMelee)
+			{
+				_holdDefenseIssued = false;
+				_lastDefense = float.NegativeInfinity;
+			}
+			_inMelee = false;
 			_engaged = false;
 			_locked = false;
 		}
@@ -41,8 +77,9 @@ internal sealed class WeaponPreference
 			return WeaponAction.Attack;
 		}
 
-		// While holding fire prefer cover outside close combat, even inside the release band.
-		if (inRange && !holdFire)
+		// A waiting soldier can take cover inside the band. A soldier who has already
+		// entered melee must clear the full release radius before we request a shield.
+		if (holdFire ? !CanRequestHoldDefense : inRange)
 			return WeaponAction.Keep;
 		if ((!twoHanded && shieldEquipped) || now - _lastDefense < (priority ? 3f : 12f))
 			return WeaponAction.Keep;
@@ -63,6 +100,7 @@ internal sealed class WeaponPreference
 		{
 			_engaged = false;
 			_locked = false;
+			_holdDefenseIssued = _holdFire;
 			_lastDefense = now;
 		}
 	}
@@ -73,7 +111,7 @@ internal sealed class WeaponPreference
 	// With hold fire prefer a melee sidearm. Otherwise keep usable ammunition ready.
 	internal static int DefenseScore(bool throwable, bool holdFire, bool current, int amount, bool oneHanded)
 	{
-		if (!oneHanded || (throwable && amount <= 0))
+		if (!oneHanded || (throwable && (holdFire || amount <= 0)))
 			return -1;
 		return (throwable != holdFire ? 2 : 0) + (current ? 1 : 0);
 	}

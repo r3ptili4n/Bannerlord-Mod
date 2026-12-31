@@ -139,7 +139,7 @@ Assert-WeaponDecision Keep $true $true $false $false $true $defer 0 'Yield block
 Assert-WeaponDecision Attack $true $true $true $false $true $normal 0 'Melee wins over hold fire'
 $issued.Invoke($state,@($attack,[float]0))
 Assert-WeaponDecision Keep $false $true $false $true $false $normal 1 'No oscillation inside release band'
-Assert-WeaponDecision Defend $false $true $true $true $false $normal 2 'Hold fire requests early cover'
+Assert-WeaponDecision Keep $false $true $true $true $false $normal 2 'Hold fire preserves melee until disengagement'
 Assert-WeaponDecision Defend $false $false $false $true $false $normal 3 'Exit requests shield before attack cooldown'
 $issued.Invoke($state,@($defend,[float]3))
 Assert-WeaponDecision Keep $false $false $false $true $false $normal 4 'Avoid defensive retry spam'
@@ -159,6 +159,99 @@ Assert-SbtCheck ($score.Invoke($null,@($false,$true,$true,1,$false)) -lt 0) 'No 
 $issued.Invoke($state,@($defend,[float]28))
 $issued.Invoke($state,@($attack,[float]29))
 Assert-WeaponDecision Defend $false $false $false $true $false $normal 30 'Fresh engagement allows immediate return to cover'
+# Simulate native AI choosing two-handed again while waiting, both at distance and in the release band.
+foreach ($mode in @($normal,$priority)) {
+    foreach ($inside in @($false,$true)) {
+        $state = [Activator]::CreateInstance($pref,$true)
+        $requests = 0
+        for ($i=0; $i -le 48; $i++) {
+            $now = [float]($i * 0.75)
+            $action = $decide.Invoke($state,@($false,$inside,$true,$true,$false,$mode,$now))
+            if ($action -eq $defend) {
+                $requests++
+                $issued.Invoke($state,@($action,$now))
+            }
+        }
+        Assert-SbtCheck ($requests -eq 1) "Hold fire, $mode, in band $inside, $requests shield request(s) in 36 s"
+        Assert-WeaponDecision Keep $false $false $false $false $true $mode 37 'Order change while shielded'
+        Assert-WeaponDecision Defend $false $inside $true $true $false $mode 38 'New hold order grants a fresh shield request'
+    }
+}
+$state = [Activator]::CreateInstance($pref,$true)
+Assert-WeaponDecision Attack $true $true $true $false $true $normal 0 'Enter melee on hold fire'
+$issued.Invoke($state,@($attack,[float]0))
+Assert-WeaponDecision Keep $false $true $true $true $false $normal 0.75 'No immediate shield after a single close sample'
+Assert-WeaponDecision Keep $true $true $true $true $false $normal 1.5 'Keep two-handed on returning to close range'
+Assert-WeaponDecision Defend $false $false $true $true $false $normal 2.25 'Shield when clear of the release band'
+$issued.Invoke($state,@($defend,[float]2.25))
+Assert-WeaponDecision Keep $false $true $true $true $false $normal 16 'Returning inside 8 m alone does not refresh cover'
+Assert-WeaponDecision Attack $true $true $true $false $true $normal 17 'Second engagement can request two-handed'
+$issued.Invoke($state,@($attack,[float]17))
+Assert-WeaponDecision Keep $false $true $true $true $false $normal 18 'Second melee keeps its release band'
+Assert-WeaponDecision Defend $false $false $true $true $false $normal 19 'Second disengagement refreshes cover'
+$observe = $pref.GetMethod('ObserveOrder',$instanceFlags)
+$canDefend = $pref.GetProperty('CanRequestHoldDefense',$instanceFlags)
+$state = [Activator]::CreateInstance($pref,$true)
+$observe.Invoke($state,@($true))
+Assert-SbtCheck ($canDefend.GetValue($state)) 'Hold fire allows a first sidearm request'
+Assert-SbtCheck ($score.Invoke($null,@($true,$true,$true,4,$true)) -lt 0 -and $score.Invoke($null,@($true,$true,$false,5,$true)) -lt 0) 'Neither javelin stack is a hold-fire sidearm'
+Assert-SbtCheck ($score.Invoke($null,@($false,$true,$false,1,$true)) -ge 0) 'Real one-handed axe remains eligible'
+$issued.Invoke($state,@($defend,[float]0))
+$observe.Invoke($state,@($true))
+Assert-SbtCheck (!$canDefend.GetValue($state)) 'Same order cannot restart sidearm switching'
+$observe.Invoke($state,@($false))
+Assert-SbtCheck (!$canDefend.GetValue($state)) 'Fire at will ends sidearm intervention'
+$observe.Invoke($state,@($true))
+Assert-SbtCheck ($canDefend.GetValue($state)) 'Next hold order can equip sidearm again'
+$tryRanged = $pref.GetMethod('TryRequestRanged',$instanceFlags)
+Assert-SbtCheck ($null -ne $tryRanged) 'Throwing correction has a per-agent gate'
+$gripWrites = 0
+$sidearmRequests = 0
+for ($i=0; $i -le 48; $i++) {
+    # Same javelin stays equipped. Native AI alternates between melee and throwing grips.
+    $observe.Invoke($state,@($true))
+    if ($i % 2 -ne 0) { continue }
+    $now = [float]($i * 0.75)
+    if ($tryRanged.Invoke($state,@($now))) { $gripWrites++ }
+    if ($canDefend.GetValue($state)) {
+        $sidearmRequests++
+        $issued.Invoke($state,@($defend,$now))
+    }
+}
+Assert-SbtCheck ($gripWrites -eq 0) 'Hold fire never forces the same javelin back to throwing grip'
+Assert-SbtCheck ($sidearmRequests -eq 1) 'Grip changes do not rearm hold-fire sidearm requests'
+$state = [Activator]::CreateInstance($pref,$true)
+$observe.Invoke($state,@($false))
+Assert-SbtCheck ($tryRanged.Invoke($state,@([float]1.5))) 'Fire at will permits the first throwing correction'
+$repeated = 0
+for ($i=1; $i -le 48; $i++) {
+    if ($tryRanged.Invoke($state,@([float](1.5 + 0.75 * $i)))) { $repeated++ }
+}
+Assert-SbtCheck ($repeated -eq 0) 'Continuous AI reversals do not restart throwing corrections'
+Assert-SbtCheck ($tryRanged.Invoke($state,@([float]40.5))) 'A quiet interval allows a new throwing correction'
+$observe.Invoke($state,@($true))
+$observe.Invoke($state,@($false))
+Assert-SbtCheck ($tryRanged.Invoke($state,@([float]41))) 'Changing the firing order resets the throwing gate'
+$allows = $asm.GetType('SoldierBehaviorTweaks.AutoMeleeWeaponSwitch',$true).GetMethod('AllowsWeaponChange',$flags)
+foreach ($name in 'ReadyRanged','ReleaseThrowing','ReleaseRanged','Reload','ReadyMelee','ReleaseMelee','EquipUnequip','SwitchAlternative','StrikeHeavy') {
+    $code = [Enum]::Parse([TaleWorlds.MountAndBlade.Agent+ActionCodeType],$name)
+    Assert-SbtCheck (!$allows.Invoke($null,@($code))) "No weapon write during $name"
+}
+Assert-SbtCheck ($allows.Invoke($null,@([TaleWorlds.MountAndBlade.Agent+ActionCodeType]::Idle))) 'Idle agents can switch'
+# Both uninitialized agents have index zero. Only managed identity and cached marks are used.
+$marks = [SoldierBehaviorTweaks.AgentMarkingSystem]::new()
+$oldAgent = [Runtime.Serialization.FormatterServices]::GetUninitializedObject([TaleWorlds.MountAndBlade.Agent])
+$newAgent = [Runtime.Serialization.FormatterServices]::GetUninitializedObject([TaleWorlds.MountAndBlade.Agent])
+$idx = $newAgent.Index
+$marks.ActiveAgentsByIndex.Add($idx,$newAgent)
+[void]$marks.WeaponRelevantAgentIndices.Add($idx)
+[void]$marks.TwoHandedShieldAgentIndices.Add($idx)
+[void]$marks.CavalryAgentIndices.Add($idx)
+$marks.OnAgentDeleted($oldAgent)
+Assert-SbtCheck ($marks.ActiveAgentsByIndex.ContainsKey($idx) -and $marks.WeaponRelevantAgentIndices.Contains($idx) -and $marks.TwoHandedShieldAgentIndices.Contains($idx) -and $marks.CavalryAgentIndices.Contains($idx)) 'Delayed delete preserves reinforcement marks'
+$marks.OnAgentDeleted($newAgent)
+$marks.OnAgentDeleted($newAgent)
+Assert-SbtCheck ($marks.ActiveAgentsByIndex.Count -eq 0 -and $marks.WeaponRelevantAgentIndices.Count -eq 0 -and $marks.TwoHandedShieldAgentIndices.Count -eq 0 -and $marks.CavalryAgentIndices.Count -eq 0) 'Deletion clears all marks and is idempotent'
 $crouch = [SoldierBehaviorTweaks.CrouchToggleBehavior]::new()
 $setCrouch = $crouch.GetType().GetMethod('SetFormationCrouch',$instanceFlags)
 $reset = $crouch.GetType().GetMethod('ResetCrouches',$instanceFlags)

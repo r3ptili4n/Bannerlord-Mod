@@ -31,7 +31,8 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 
 	private readonly Dictionary<int, float> _lastSwitchTime = new Dictionary<int, float>();
 
-	private readonly Dictionary<int, WeaponPreference> _preferences = new();
+	private readonly Dictionary<Agent, WeaponPreference> _preferences = new();
+	private readonly HashSet<int> _changedThisTick = new();
 
 	private const int MaxPreferTwoHandedSwitchesPerTick = 8;
 
@@ -128,7 +129,7 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 	public override void OnMissionTick(float dt)
 	{
 		Mission mission = base.Mission;
-		if (mission == null || mission.MissionEnded || !mission.IsLoadingFinished || !IsCombatMission())
+		if (mission == null || mission.MissionEnded || mission.IsMissionEnding || !mission.IsLoadingFinished || !IsCombatMission())
 		{
 			return;
 		}
@@ -140,7 +141,7 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 		_elapsed = 0f;
 		SoldierBehaviorTweaksSettings? instance = GlobalSettings<SoldierBehaviorTweaksSettings>.Instance;
 		var strategy = MissionBehaviorHelper.Strategy(mission, instance);
-		if (strategy == ConflictStrategy.Yield || instance?.PreferTwoHanded != true)
+		if (strategy == ConflictStrategy.Yield || (instance?.PreferTwoHanded != true && instance?.EnableThrowNoMelee == false))
 			_preferences.Clear();
 		if (_suppressedPolearms.Count > 0)
 		{
@@ -159,14 +160,24 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 		}
 		try
 		{
+			_changedThisTick.Clear();
 			if (instance?.PreferTwoHanded == true && missionBehavior.TwoHandedShieldAgentIndices.Count > 0)
 				UpdatePreferences(mission, missionBehavior, instance, strategy);
-			foreach (int index in missionBehavior.WeaponRelevantAgentIndices)
+			// Equipment callbacks can change the live marks. Reuse the completed first pass's buffer.
+			_candidates.Clear();
+			_candidates.AddRange(missionBehavior.WeaponRelevantAgentIndices);
+			foreach (int index in _candidates)
 			{
+				if (_changedThisTick.Contains(index))
+					continue;
 				Agent agent = mission.FindAgentWithIndex(index);
-				if (agent == null || !agent.IsActive() || !agent.IsAIControlled || agent.IsMainAgent)
+				if (agent == null || !agent.IsActive() || !agent.IsHuman || !agent.IsAIControlled ||
+					agent.IsMainAgent || agent.Banner != null || agent.IsUsingGameObject)
 					continue;
 
+				bool hold = IsHoldingFire(agent);
+				_preferences.TryGetValue(agent, out var state);
+				state?.ObserveOrder(hold);
 				var equipment = agent.Equipment;
 				var slot = agent.GetPrimaryWieldedItemIndex();
 				if (equipment == null || !TryGetWeapon(equipment, slot, out var weapon))
@@ -174,10 +185,8 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 				if (IsThrowingWeapon(weapon) && instance?.EnableThrowNoMelee != false &&
 					(instance?.FriendOnlyThrowNoMelee != true || agent.Team?.IsPlayerAlly == true))
 				{
-					int usage = FindUsageIndex(weapon, ThrowingClasses);
-					if (usage >= 0 && !IsCurrentUsageIndex(weapon, usage) &&
-						SetMainHandUsage(agent, slot, usage) && DiagnosticLog.CanWrite)
-						DiagnosticLog.AgentEvent("THROW_NO_MELEE", mission, agent, $"ranged slot={slot} usage={usage}");
+					HandleThrowingWeapon(mission, missionBehavior, instance, agent, slot, weapon, hold, state);
+					continue;
 				}
 				if (instance?.DiscourageThrustPolearm != true || agent.HasMount ||
 					(instance.FriendOnlyDiscourageThrustPolearm && agent.Team?.IsPlayerAlly != true) ||
@@ -188,7 +197,7 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 				if (!IsThrustOnlyPolearm(weapon) || (_lastSwitchTime.TryGetValue(index, out var last) && mission.CurrentTime - last < 3f))
 					continue;
 				var alternate = FindBetterThanThrustPolearm(equipment, slot);
-				if (alternate != EquipmentIndex.None && SwitchToSlot(agent, alternate))
+				if (alternate != EquipmentIndex.None && CanChangeWeapons(agent) && SwitchToSlot(agent, alternate))
 				{
 					SuppressPolearmSelection(agent);
 					_lastSwitchTime[index] = mission.CurrentTime;
@@ -208,6 +217,64 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 			CleanupStaleState(mission);
 		}
 	}
+
+	private void HandleThrowingWeapon(Mission mission, AgentMarkingSystem marks,
+		SoldierBehaviorTweaksSettings? settings, Agent agent, EquipmentIndex slot, MissionWeapon weapon,
+		bool hold, WeaponPreference? state)
+	{
+		if (weapon.Amount <= 0 || IsUsageClass(weapon, weapon.CurrentUsageIndex, ThrowingClasses) ||
+			!IsUsageIndexValid(weapon, weapon.CurrentUsageIndex) || !CanChangeWeapons(agent))
+			return;
+
+		if (!hold)
+		{
+			int usage = FindUsageIndex(weapon, ThrowingClasses);
+			if (usage < 0)
+				return;
+			if (state == null)
+				_preferences.Add(agent, state = new WeaponPreference());
+			if (state.TryRequestRanged(mission.CurrentTime) && SetMainHandUsage(agent, slot, usage) && DiagnosticLog.CanWrite)
+				DiagnosticLog.AgentEvent("THROW_NO_MELEE", mission, agent, $"ranged slot={slot} usage={weapon.CurrentUsageIndex}->{usage} t={mission.CurrentTime:F2}");
+			return;
+		}
+
+		// The first pass owns mixed two-handed kits, even when its per-tick budget is exhausted.
+		if (agent.HasMount || agent.Team == null || _changedThisTick.Count >= MaxPreferTwoHandedSwitchesPerTick)
+			return;
+		if (settings?.PreferTwoHanded == true && marks.TwoHandedShieldAgentIndices.Contains(agent.Index) &&
+			(!settings.FriendOnlyPreferTwoHanded || agent.Team.IsPlayerAlly))
+			return;
+		if (state == null)
+		{
+			_preferences.Add(agent, state = new WeaponPreference());
+			state.ObserveOrder(true);
+		}
+		if (!state.CanRequestHoldDefense || mission.GetNearbyEnemyAgentCount(agent.Team, agent.Position.AsVec2, TwoHandedSwitchRange) > 0)
+			return;
+		var equipment = agent.Equipment;
+		var off = agent.GetOffhandWieldedItemIndex();
+		if (equipment == null || (off != EquipmentIndex.None && (!TryGetWeapon(equipment, off, out var other) || !IsShield(other))))
+			return;
+		bool avoid = settings?.DiscourageThrustPolearm == true &&
+			(!settings.FriendOnlyDiscourageThrustPolearm || agent.Team.IsPlayerAlly);
+		if (TryEquipShield(agent, equipment, slot, off, true, avoid))
+		{
+			state.Issued(WeaponAction.Defend, mission.CurrentTime);
+			_changedThisTick.Add(agent.Index);
+			if (DiagnosticLog.CanWrite)
+				DiagnosticLog.AgentEvent("THROW_NO_MELEE", mission, agent, $"hold fire: sidearm and shield previous={slot}/{off} usage={weapon.CurrentUsageIndex} t={mission.CurrentTime:F2}");
+		}
+	}
+
+	private static bool IsHoldingFire(Agent agent)
+		=> agent.Formation?.FiringOrder.OrderEnum == RangedWeaponUsageOrderEnum.HoldYourFire;
+
+	internal static bool AllowsWeaponChange(Agent.ActionCodeType action)
+		=> action is Agent.ActionCodeType.Other or Agent.ActionCodeType.Idle or
+			Agent.ActionCodeType.Guard or Agent.ActionCodeType.DefendShield;
+
+	private static bool CanChangeWeapons(Agent agent)
+		=> !agent.IsInBeingStruckAction && AllowsWeaponChange(agent.GetCurrentActionType(1));
 
 	private void UpdatePreferences(Mission mission, AgentMarkingSystem marks,
 		SoldierBehaviorTweaksSettings settings, ConflictStrategy strategy)
@@ -229,17 +296,19 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 			int index = _candidates[_nextCandidate % _candidates.Count];
 			_nextCandidate = (_nextCandidate + 1) % _candidates.Count;
 			Agent? agent = mission.FindAgentWithIndex(index);
-			if (agent == null || !agent.IsActive() || !agent.IsAIControlled || agent.IsMainAgent ||
-				agent.HasMount || agent.Team == null || agent.Banner != null || agent.IsUsingGameObject ||
+			if (agent == null || !agent.IsActive() || !agent.IsHuman || !agent.IsAIControlled || agent.IsMainAgent ||
+				agent.HasMount || agent.Team == null || agent.Banner != null ||
 				(settings.FriendOnlyPreferTwoHanded && !agent.Team.IsPlayerAlly))
-			{
-				_preferences.Remove(index);
 				continue;
-			}
+			if (agent.IsUsingGameObject)
+				continue;
 			try
 			{
 				if (MaintainPreference(mission, agent, settings, strategy))
+				{
+					_changedThisTick.Add(index);
 					budget--;
+				}
 			}
 			catch (Exception ex)
 			{
@@ -254,7 +323,8 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 		var equipment = agent.Equipment;
 		var main = agent.GetPrimaryWieldedItemIndex();
 		var off = agent.GetOffhandWieldedItemIndex();
-		if (equipment == null || !TryGetWeapon(equipment, main, out var current))
+		if (equipment == null || !TryGetWeapon(equipment, main, out var current) ||
+			!IsUsageIndexValid(current, current.CurrentUsageIndex))
 			return false;
 		bool shieldEquipped = false;
 		if (off != EquipmentIndex.None)
@@ -267,11 +337,14 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 		bool twoHanded = IsUsageClass(current, current.CurrentUsageIndex, TwoHandedClasses);
 		bool near = HasEnemyInsideRange(mission, agent, TwoHandedSwitchRange);
 		bool inRange = near || HasEnemyInsideRange(mission, agent, TwoHandedReleaseRange);
-		bool hold = agent.Formation?.FiringOrder.OrderEnum == RangedWeaponUsageOrderEnum.HoldYourFire;
-		if (!_preferences.TryGetValue(agent.Index, out var state))
-			_preferences.Add(agent.Index, state = new WeaponPreference());
-		var action = state.Decide(near, inRange, hold, twoHanded, shieldEquipped, strategy, mission.CurrentTime);
-		if (action == WeaponAction.Keep)
+		bool hold = IsHoldingFire(agent);
+		bool needsSidearm = hold && settings.EnableThrowNoMelee &&
+			(!settings.FriendOnlyThrowNoMelee || agent.Team.IsPlayerAlly) && IsThrowingWeapon(current) &&
+			!IsUsageClass(current, current.CurrentUsageIndex, ThrowingClasses);
+		if (!_preferences.TryGetValue(agent, out var state))
+			_preferences.Add(agent, state = new WeaponPreference());
+		var action = state.Decide(near, inRange, hold, twoHanded, shieldEquipped && !needsSidearm, strategy, mission.CurrentTime);
+		if (action == WeaponAction.Keep || !CanChangeWeapons(agent))
 			return false;
 
 		if (action == WeaponAction.Attack)
@@ -299,7 +372,7 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 		}
 		state.Issued(action, mission.CurrentTime);
 		if (DiagnosticLog.CanWrite)
-			DiagnosticLog.AgentEvent("PREFER2H", mission, agent, action + " holdFire=" + hold);
+			DiagnosticLog.AgentEvent("PREFER2H", mission, agent, $"{action} holdFire={hold} near={near} inside8m={inRange} previous={main}/{off} usage={current.CurrentUsageIndex} t={mission.CurrentTime:F2}");
 		return true;
 	}
 
@@ -345,7 +418,14 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 			if (!SwitchToSlot(agent, weapon, usage))
 				return false;
 		}
-		agent.SetWieldedItemIndexAsClient(HandIndex.OffHand, shield, true, false, usage);
+		// A main-hand request may be pending. Never write an offhand against a different main hand.
+		if (!agent.IsActive() || agent.IsMainAgent || !agent.IsAIControlled || agent.GetPrimaryWieldedItemIndex() != weapon ||
+			!TryGetWeapon(agent.Equipment, weapon, out var held) || !IsCurrentUsageIndex(held, usage))
+			return true;
+		var currentOff = agent.GetOffhandWieldedItemIndex();
+		if (currentOff != shield && (currentOff == EquipmentIndex.None || currentOff == off) &&
+			TryGetWeapon(agent.Equipment, shield, out var shieldItem) && IsShield(shieldItem) && shieldItem.HitPoints > 0)
+			agent.SetWieldedItemIndexAsClient(HandIndex.OffHand, shield, true, false, usage);
 		return true;
 	}
 
@@ -483,7 +563,8 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 		{
 			return false;
 		}
-		agent.SetUsageIndexOfWeaponInSlotAsClient(slot, num);
+		if (weapon.CurrentUsageIndex != num)
+			agent.SetUsageIndexOfWeaponInSlotAsClient(slot, num);
 		agent.SetWieldedItemIndexAsClient(HandIndex.MainHand, slot, true, false, num);
 		return true;
 	}
@@ -725,15 +806,15 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 			{
 				_lastSwitchTime.Remove(item4);
 			}
-			list.Clear();
-			foreach (int index in _preferences.Keys)
+			List<Agent>? stale = null;
+			foreach (var agent in _preferences.Keys)
 			{
-				var agent = mission.FindAgentWithIndex(index);
-				if (agent == null || !agent.IsActive() || agent.HasMount || !agent.IsAIControlled)
-					list.Add(index);
+				if (!ReferenceEquals(mission.FindAgentWithIndex(agent.Index), agent) || !agent.IsActive() || !agent.IsAIControlled)
+					(stale ??= new List<Agent>()).Add(agent);
 			}
-			foreach (int index in list)
-				_preferences.Remove(index);
+			if (stale != null)
+				foreach (var agent in stale)
+					_preferences.Remove(agent);
 		}
 		catch (Exception ex)
 		{
@@ -759,7 +840,7 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 		if (agent != null)
 		{
 			_lastSwitchTime.Remove(agent.Index);
-			_preferences.Remove(agent.Index);
+			_preferences.Remove(agent);
 			_suppressedPolearms.Remove(agent);
 		}
 	}
@@ -768,6 +849,7 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 	{
 		_lastSwitchTime.Clear();
 		_preferences.Clear();
+		_changedThisTick.Clear();
 		_suppressedPolearms.Clear();
 		_candidates.Clear();
 		_cavalryCache.Clear();

@@ -79,6 +79,30 @@ public class AgentMarkingSystem : MissionBehavior
 		}
 	}
 
+	private void Untrack(Agent agent)
+	{
+		int index = agent.Index;
+		// A delayed delete from a previous occupant must not erase a reinforcement's marks.
+		if (!ActiveAgentsByIndex.TryGetValue(index, out var marked) || !ReferenceEquals(marked, agent))
+			return;
+		ActiveAgentsByIndex.Remove(index);
+		WeaponRelevantAgentIndices.Remove(index);
+		TwoHandedShieldAgentIndices.Remove(index);
+		CavalryAgentIndices.Remove(index);
+	}
+
+	public override void OnAgentRemoved(Agent affectedAgent, Agent affectorAgent, AgentState agentState, KillingBlow blow)
+	{
+		Untrack(affectedAgent);
+		base.OnAgentRemoved(affectedAgent, affectorAgent, agentState, blow);
+	}
+
+	public override void OnAgentDeleted(Agent affectedAgent)
+	{
+		Untrack(affectedAgent);
+		base.OnAgentDeleted(affectedAgent);
+	}
+
 	public override void OnMissionTick(float dt)
 	{
 		Mission mission = base.Mission;
