@@ -173,9 +173,9 @@ foreach ($mode in @($normal,$priority)) {
                 $issued.Invoke($state,@($action,$now))
             }
         }
-        Assert-SbtCheck ($requests -eq 1) "Hold fire, $mode, in band $inside, $requests shield request(s) in 36 s"
+        Assert-SbtCheck ($requests -eq 0) "Hold fire, $mode, in band $inside, $requests shield request(s) in 36 s"
         Assert-WeaponDecision Keep $false $false $false $false $true $mode 37 'Order change while shielded'
-        Assert-WeaponDecision Defend $false $inside $true $true $false $mode 38 'New hold order grants a fresh shield request'
+        Assert-WeaponDecision Keep $false $inside $true $true $false $mode 38 'New hold order does not compete with a native two-handed selection'
     }
 }
 $state = [Activator]::CreateInstance($pref,$true)
@@ -191,19 +191,12 @@ $issued.Invoke($state,@($attack,[float]17))
 Assert-WeaponDecision Keep $false $true $true $true $false $normal 18 'Second melee keeps its release band'
 Assert-WeaponDecision Defend $false $false $true $true $false $normal 19 'Second disengagement refreshes cover'
 $observe = $pref.GetMethod('ObserveOrder',$instanceFlags)
-$canDefend = $pref.GetProperty('CanRequestHoldDefense',$instanceFlags)
+$canSidearm = $pref.GetMethod('CanRequestSidearm',$instanceFlags)
 $state = [Activator]::CreateInstance($pref,$true)
 $observe.Invoke($state,@($true))
-Assert-SbtCheck ($canDefend.GetValue($state)) 'Hold fire allows a first sidearm request'
+Assert-SbtCheck (!$canSidearm.Invoke($state,@($false))) 'A waiting javelin user keeps the native axe or javelin choice'
 Assert-SbtCheck ($score.Invoke($null,@($true,$true,$true,4,$true)) -lt 0 -and $score.Invoke($null,@($true,$true,$false,5,$true)) -lt 0) 'Neither javelin stack is a hold-fire sidearm'
 Assert-SbtCheck ($score.Invoke($null,@($false,$true,$false,1,$true)) -ge 0) 'Real one-handed axe remains eligible'
-$issued.Invoke($state,@($defend,[float]0))
-$observe.Invoke($state,@($true))
-Assert-SbtCheck (!$canDefend.GetValue($state)) 'Same order cannot restart sidearm switching'
-$observe.Invoke($state,@($false))
-Assert-SbtCheck (!$canDefend.GetValue($state)) 'Fire at will ends sidearm intervention'
-$observe.Invoke($state,@($true))
-Assert-SbtCheck ($canDefend.GetValue($state)) 'Next hold order can equip sidearm again'
 $tryRanged = $pref.GetMethod('TryRequestRanged',$instanceFlags)
 Assert-SbtCheck ($null -ne $tryRanged) 'Throwing correction has a per-agent gate'
 $gripWrites = 0
@@ -214,13 +207,18 @@ for ($i=0; $i -le 48; $i++) {
     if ($i % 2 -ne 0) { continue }
     $now = [float]($i * 0.75)
     if ($tryRanged.Invoke($state,@($now))) { $gripWrites++ }
-    if ($canDefend.GetValue($state)) {
+    if ($canSidearm.Invoke($state,@($false))) {
         $sidearmRequests++
         $issued.Invoke($state,@($defend,$now))
     }
 }
 Assert-SbtCheck ($gripWrites -eq 0) 'Hold fire never forces the same javelin back to throwing grip'
-Assert-SbtCheck ($sidearmRequests -eq 1) 'Grip changes do not rearm hold-fire sidearm requests'
+Assert-SbtCheck ($sidearmRequests -eq 0) 'Changing slots and grips while waiting never triggers an axe request'
+Assert-SbtCheck ($canSidearm.Invoke($state,@($true))) 'At contact a real melee weapon can replace the javelin'
+$issued.Invoke($state,@($defend,[float]37))
+Assert-SbtCheck (!$canSidearm.Invoke($state,@($true))) 'Native reversal at contact cannot repeat the axe request'
+$observe.Invoke($state,@($false))
+Assert-SbtCheck (!$canSidearm.Invoke($state,@($true))) 'Fire at will does not ask for a sidearm'
 $state = [Activator]::CreateInstance($pref,$true)
 $observe.Invoke($state,@($false))
 Assert-SbtCheck ($tryRanged.Invoke($state,@([float]1.5))) 'Fire at will permits the first throwing correction'
@@ -234,11 +232,51 @@ $observe.Invoke($state,@($true))
 $observe.Invoke($state,@($false))
 Assert-SbtCheck ($tryRanged.Invoke($state,@([float]41))) 'Changing the firing order resets the throwing gate'
 $allows = $asm.GetType('SoldierBehaviorTweaks.AutoMeleeWeaponSwitch',$true).GetMethod('AllowsWeaponChange',$flags)
-foreach ($name in 'ReadyRanged','ReleaseThrowing','ReleaseRanged','Reload','ReadyMelee','ReleaseMelee','EquipUnequip','SwitchAlternative','StrikeHeavy') {
+foreach ($name in 'Guard','DefendShield','ReadyRanged','ReleaseThrowing','ReleaseRanged','Reload','ReadyMelee','ReleaseMelee','EquipUnequip','SwitchAlternative','StrikeHeavy') {
     $code = [Enum]::Parse([TaleWorlds.MountAndBlade.Agent+ActionCodeType],$name)
     Assert-SbtCheck (!$allows.Invoke($null,@($code))) "No weapon write during $name"
 }
 Assert-SbtCheck ($allows.Invoke($null,@([TaleWorlds.MountAndBlade.Agent+ActionCodeType]::Idle))) 'Idle agents can switch'
+# No instantaneous client replication writes in AI equipment control.
+$metadata = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($dll))
+Assert-SbtCheck ($metadata -notmatch 'SetWieldedItemIndexAsClient|SetUsageIndexOfWeaponInSlotAsClient|StartSwitchingWeaponUsageIndexAsClient') 'AI never forces a client-side model or usage change'
+Assert-SbtCheck ($metadata.Contains('TryToWieldWeaponInSlot')) 'Use a native weapon draw request'
+$weaponBehavior = [SoldierBehaviorTweaks.AutoMeleeWeaponSwitch]
+$hasInput = $weaponBehavior.GetMethod('HasWeaponInput',$flags)
+foreach ($flag in 'Wield0','Wield1','Wield2','Wield3','Sheath0','Sheath1','ToggleAlternativeWeapon') {
+    $inputFlag = [Enum]::Parse([TaleWorlds.MountAndBlade.Agent+EventControlFlag],"$flag, Run")
+    Assert-SbtCheck ($hasInput.Invoke($null,@($inputFlag))) "Defer to native $flag input even before the animation starts"
+}
+Assert-SbtCheck (!$hasInput.Invoke($null,@([TaleWorlds.MountAndBlade.Agent+EventControlFlag]::Run))) 'Running alone does not block a draw'
+$toggle = $weaponBehavior.GetMethod('CanToggleUsage',$flags)
+Assert-SbtCheck ($toggle.Invoke($null,@(2,1,0)) -and $toggle.Invoke($null,@(2,0,1))) 'A paired grip change uses one alternative input'
+Assert-SbtCheck (!$toggle.Invoke($null,@(3,1,0)) -and !$toggle.Invoke($null,@(2,0,0)) -and !$toggle.Invoke($null,@(1,0,1))) 'Do not guess a usage or toggle an already correct grip'
+$expectShield = $pref.GetMethod('AwaitShield',$instanceFlags)
+$waiting = $pref.GetMethod('WaitingForShield',$instanceFlags)
+$takeShield = $pref.GetMethod('TakeShield',$instanceFlags)
+$axe = [TaleWorlds.Core.EquipmentIndex]::Weapon0
+$shield = [TaleWorlds.Core.EquipmentIndex]::Weapon1
+$javelin = [TaleWorlds.Core.EquipmentIndex]::Weapon2
+$none = [TaleWorlds.Core.EquipmentIndex]::None
+$state = [Activator]::CreateInstance($pref,$true)
+$observe.Invoke($state,@($true))
+$expectShield.Invoke($state,@($axe,0,$shield,[float]1))
+Assert-SbtCheck ($waiting.Invoke($state,@($false,[float]1.75))) 'Wait for the first native draw before considering the shield'
+Assert-SbtCheck ($takeShield.Invoke($state,@($javelin,1,$none)) -eq $none) 'AI drew the melee javelin instead of the axe so cancel the shield'
+Assert-SbtCheck ($takeShield.Invoke($state,@($axe,0,$none)) -eq $none) 'No delayed shield when the AI later picks an axe'
+$expectShield.Invoke($state,@($axe,0,$shield,[float]1))
+Assert-SbtCheck ($takeShield.Invoke($state,@($axe,1,$none)) -eq $none) 'A different grip cancels the shield'
+$expectShield.Invoke($state,@($axe,0,$shield,[float]1))
+Assert-SbtCheck ($takeShield.Invoke($state,@($axe,0,$shield)) -eq $none) 'Do not re-equip an existing shield'
+$expectShield.Invoke($state,@($axe,0,$shield,[float]1))
+Assert-SbtCheck ($takeShield.Invoke($state,@($axe,0,$none)) -eq $shield -and $takeShield.Invoke($state,@($axe,0,$none)) -eq $none) 'Confirmed axe permits exactly one shield request'
+$expectShield.Invoke($state,@($axe,0,$shield,[float]1))
+Assert-SbtCheck (!$waiting.Invoke($state,@($true,[float]1.75))) 'Enemy returns before the draw completes'
+$expectShield.Invoke($state,@($axe,0,$shield,[float]1))
+Assert-SbtCheck (!$waiting.Invoke($state,@($false,[float]4))) 'Abandon an unconfirmed draw after three seconds'
+$expectShield.Invoke($state,@($axe,0,$shield,[float]1))
+$observe.Invoke($state,@($false))
+Assert-SbtCheck (!$waiting.Invoke($state,@($false,[float]1.75))) 'Order change cancels the previous follow-up'
 # A third usage can turn a thrust-only spear into a swingable one.
 $weaponType = [TaleWorlds.MountAndBlade.MissionWeapon]
 $usageType = [TaleWorlds.Core.WeaponComponentData]

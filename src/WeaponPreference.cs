@@ -1,3 +1,5 @@
+using TaleWorlds.Core;
+
 namespace SoldierBehaviorTweaks;
 
 internal enum WeaponAction { Keep, Attack, Defend }
@@ -9,7 +11,12 @@ internal sealed class WeaponPreference
 	private bool _locked;
 	private bool _inMelee;
 	private bool _holdFire;
-	private bool _holdDefenseIssued;
+	private bool _sidearmIssued;
+	private bool _returnToCover;
+	private EquipmentIndex _expectedMain = EquipmentIndex.None;
+	private int _expectedUsage;
+	private float _shieldDeadline;
+	private EquipmentIndex _shield = EquipmentIndex.None;
 	private float _lastMeleeGrip = float.NegativeInfinity;
 	private float _lastAttack = float.NegativeInfinity;
 	private float _lastDefense = float.NegativeInfinity;
@@ -20,12 +27,37 @@ internal sealed class WeaponPreference
 			return;
 		_holdFire = holdFire;
 		_lastMeleeGrip = float.NegativeInfinity;
-		_holdDefenseIssued = false;
-		if (holdFire)
-			_lastDefense = float.NegativeInfinity;
+		_sidearmIssued = false;
+		_returnToCover = false;
+		_shield = EquipmentIndex.None;
 	}
 
-	internal bool CanRequestHoldDefense => _holdFire && !_holdDefenseIssued && !_inMelee;
+	internal bool CanRequestSidearm(bool near) => _holdFire && near && !_sidearmIssued;
+
+	// A draw request is asynchronous. Follow it with at most one shield request,
+	// and only if the game actually selected the expected main hand and usage.
+	internal void AwaitShield(EquipmentIndex main, int usage, EquipmentIndex shield, float now)
+	{
+		_expectedMain = main;
+		_expectedUsage = usage;
+		_shield = shield;
+		_shieldDeadline = now + 3f;
+	}
+
+	internal bool WaitingForShield(bool inRange, float now)
+	{
+		if (inRange || now >= _shieldDeadline)
+			_shield = EquipmentIndex.None;
+		return _shield != EquipmentIndex.None;
+	}
+
+	internal EquipmentIndex TakeShield(EquipmentIndex main, int usage, EquipmentIndex off)
+	{
+		var shield = _shield;
+		_shield = EquipmentIndex.None;
+		return main == _expectedMain && usage == _expectedUsage && off == EquipmentIndex.None
+			? shield : EquipmentIndex.None;
+	}
 
 	// Sample the conflict even when we yield. A periodic retry would just restart the loop.
 	internal bool TryRequestRanged(float now)
@@ -45,13 +77,15 @@ internal sealed class WeaponPreference
 
 		ObserveOrder(holdFire);
 		bool priority = strategy == ConflictStrategy.Override;
+		if (inRange)
+			_returnToCover = false;
 		if (near)
 			_inMelee = true;
 		if (!inRange)
 		{
 			if (_inMelee)
 			{
-				_holdDefenseIssued = false;
+				_returnToCover = holdFire && twoHanded;
 				_lastDefense = float.NegativeInfinity;
 			}
 			_inMelee = false;
@@ -77,9 +111,11 @@ internal sealed class WeaponPreference
 			return WeaponAction.Attack;
 		}
 
-		// A waiting soldier can take cover inside the band. A soldier who has already
-		// entered melee must clear the full release radius before we request a shield.
-		if (holdFire ? !CanRequestHoldDefense : inRange)
+		// Hold fire is not a loadout command. Only a completed melee can justify
+		// returning to cover, never a new order or a native change while waiting.
+		if (holdFire && !twoHanded)
+			_returnToCover = false;
+		if (inRange || (holdFire && !_returnToCover))
 			return WeaponAction.Keep;
 		if ((!twoHanded && shieldEquipped) || now - _lastDefense < (priority ? 3f : 12f))
 			return WeaponAction.Keep;
@@ -100,7 +136,8 @@ internal sealed class WeaponPreference
 		{
 			_engaged = false;
 			_locked = false;
-			_holdDefenseIssued = _holdFire;
+			_returnToCover = false;
+			_sidearmIssued = _holdFire;
 			_lastDefense = now;
 		}
 	}

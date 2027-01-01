@@ -230,6 +230,8 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 		bool hold = IsHoldingFire(agent);
 		_preferences.TryGetValue(agent, out var state);
 		state?.ObserveOrder(hold);
+		if (state?.WaitingForShield(false, mission.CurrentTime) == true)
+			return;
 		var equipment = agent.Equipment;
 		var slot = agent.GetPrimaryWieldedItemIndex();
 		if (equipment == null || !TryGetWeapon(equipment, slot, out var weapon))
@@ -249,7 +251,7 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 		if (!IsThrustOnlyPolearm(weapon) || (_lastSwitchTime.TryGetValue(agent, out var last) && mission.CurrentTime - last < 3f))
 			return;
 		var alternate = FindBetterThanThrustPolearm(equipment, slot);
-		if (alternate != EquipmentIndex.None && CanChangeWeapons(agent) && SwitchToSlot(agent, alternate))
+		if (alternate != EquipmentIndex.None && RequestWeapon(agent, alternate))
 		{
 			SuppressPolearmSelection(agent);
 			_lastSwitchTime[agent] = mission.CurrentTime;
@@ -262,19 +264,19 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 		SoldierBehaviorTweaksSettings? settings, Agent agent, EquipmentIndex slot, MissionWeapon weapon,
 		bool hold, WeaponPreference? state)
 	{
-		if (weapon.Amount <= 0 || IsUsageClass(weapon, weapon.CurrentUsageIndex, ThrowingClasses) ||
-			!IsUsageIndexValid(weapon, weapon.CurrentUsageIndex) || !CanChangeWeapons(agent))
+		if (weapon.Amount <= 0 || !IsUsageIndexValid(weapon, weapon.CurrentUsageIndex) ||
+			IsUsageClass(weapon, weapon.CurrentUsageIndex, ThrowingClasses))
 			return;
 
 		if (!hold)
 		{
 			int usage = FindUsageIndex(weapon, ThrowingClasses);
-			if (usage < 0)
+			if (!CanToggleUsage(weapon.WeaponsCount, weapon.CurrentUsageIndex, usage) || !CanChangeWeapons(agent))
 				return;
 			if (state == null)
 				_preferences.Add(agent, state = new WeaponPreference());
-			if (state.TryRequestRanged(mission.CurrentTime) && SetMainHandUsage(agent, slot, usage) && DiagnosticLog.CanWrite)
-				DiagnosticLog.AgentEvent("THROW_NO_MELEE", mission, agent, $"ranged slot={slot} usage={weapon.CurrentUsageIndex}->{usage} t={mission.CurrentTime:F2}");
+			if (state.TryRequestRanged(mission.CurrentTime) && RequestWeapon(agent, slot, usage) && DiagnosticLog.CanWrite)
+				DiagnosticLog.AgentEvent("THROW_NO_MELEE", mission, agent, $"toggle requested slot={slot} usage={weapon.CurrentUsageIndex}->{usage} t={mission.CurrentTime:F2}");
 			return;
 		}
 
@@ -284,12 +286,15 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 		if (settings?.PreferTwoHanded == true && marks.TwoHandedShieldAgentIndices.Contains(agent.Index) &&
 			(!settings.FriendOnlyPreferTwoHanded || agent.Team.IsPlayerAlly))
 			return;
+		bool near = mission.GetNearbyEnemyAgentCount(agent.Team, agent.Position.AsVec2, TwoHandedSwitchRange) > 0;
+		if (!near || !CanChangeWeapons(agent))
+			return;
 		if (state == null)
 		{
 			_preferences.Add(agent, state = new WeaponPreference());
 			state.ObserveOrder(true);
 		}
-		if (!state.CanRequestHoldDefense || mission.GetNearbyEnemyAgentCount(agent.Team, agent.Position.AsVec2, TwoHandedSwitchRange) > 0)
+		if (!state.CanRequestSidearm(near))
 			return;
 		var equipment = agent.Equipment;
 		var off = agent.GetOffhandWieldedItemIndex();
@@ -297,24 +302,32 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 			return;
 		bool avoid = settings?.DiscourageThrustPolearm == true &&
 			(!settings.FriendOnlyDiscourageThrustPolearm || agent.Team.IsPlayerAlly);
-		if (TryEquipShield(agent, equipment, slot, off, true, avoid))
+		if (TryEquipShield(agent, equipment, slot, off, true, avoid, null, mission.CurrentTime))
 		{
 			state.Issued(WeaponAction.Defend, mission.CurrentTime);
 			_changedThisRound.Add(agent.Index);
 			if (DiagnosticLog.CanWrite)
-				DiagnosticLog.AgentEvent("THROW_NO_MELEE", mission, agent, $"hold fire: sidearm and shield previous={slot}/{off} usage={weapon.CurrentUsageIndex} t={mission.CurrentTime:F2}");
+				DiagnosticLog.AgentEvent("THROW_NO_MELEE", mission, agent, $"hold fire: requested melee sidearm previous={slot}/{off} usage={weapon.CurrentUsageIndex} t={mission.CurrentTime:F2}");
 		}
 	}
 
 	private static bool IsHoldingFire(Agent agent)
-		=> agent.Formation?.FiringOrder.OrderEnum == RangedWeaponUsageOrderEnum.HoldYourFire;
+		=> agent.Formation?.FiringOrder.OrderEnum == RangedWeaponUsageOrderEnum.HoldYourFire ||
+			agent.GetFiringOrder() == (int)RangedWeaponUsageOrderEnum.HoldYourFire;
 
 	internal static bool AllowsWeaponChange(Agent.ActionCodeType action)
-		=> action is Agent.ActionCodeType.Other or Agent.ActionCodeType.Idle or
-			Agent.ActionCodeType.Guard or Agent.ActionCodeType.DefendShield;
+		=> action is Agent.ActionCodeType.Other or Agent.ActionCodeType.Idle;
+
+	private const Agent.EventControlFlag WeaponInputs = Agent.EventControlFlag.Wield0 | Agent.EventControlFlag.Wield1 |
+		Agent.EventControlFlag.Wield2 | Agent.EventControlFlag.Wield3 | Agent.EventControlFlag.Sheath0 |
+		Agent.EventControlFlag.Sheath1 | Agent.EventControlFlag.ToggleAlternativeWeapon;
+
+	internal static bool HasWeaponInput(Agent.EventControlFlag flags) => (flags & WeaponInputs) != 0;
 
 	private static bool CanChangeWeapons(Agent agent)
-		=> !agent.IsInBeingStruckAction && AllowsWeaponChange(agent.GetCurrentActionType(1));
+		=> !agent.IsInBeingStruckAction && AllowsWeaponChange(agent.GetCurrentActionType(1)) &&
+			agent.GetCurrentActionType(0) is not (Agent.ActionCodeType.EquipUnequip or Agent.ActionCodeType.SwitchAlternative) &&
+			!HasWeaponInput(agent.EventControlFlags);
 
 	private void CheckPreference(Mission mission, int index, SoldierBehaviorTweaksSettings settings,
 		ConflictStrategy strategy)
@@ -350,12 +363,27 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 		bool inRange = HasEnemyInsideRange(mission, agent, TwoHandedReleaseRange);
 		bool near = inRange && HasEnemyInsideRange(mission, agent, TwoHandedSwitchRange);
 		bool hold = IsHoldingFire(agent);
-		bool needsSidearm = hold && settings.EnableThrowNoMelee &&
-			(!settings.FriendOnlyThrowNoMelee || agent.Team.IsPlayerAlly) && IsThrowingWeapon(current) &&
-			!IsUsageClass(current, current.CurrentUsageIndex, ThrowingClasses);
 		if (!_preferences.TryGetValue(agent, out var state))
 			_preferences.Add(agent, state = new WeaponPreference());
-		var action = state.Decide(near, inRange, hold, twoHanded, shieldEquipped && !needsSidearm, strategy, mission.CurrentTime);
+		state.ObserveOrder(hold);
+		if (state.WaitingForShield(inRange, mission.CurrentTime))
+		{
+			if (!CanChangeWeapons(agent))
+				return false;
+			var shield = state.TakeShield(main, current.CurrentUsageIndex, off);
+			var heldUsage = GetUsageSafe(current, current.CurrentUsageIndex);
+			if (shield == EquipmentIndex.None || heldUsage == null ||
+				(heldUsage.WeaponFlags & WeaponFlags.NotUsableWithOneHand) != 0 ||
+				(!OneHandedClasses.Contains(heldUsage.WeaponClass) &&
+					(!ThrowingClasses.Contains(heldUsage.WeaponClass) || current.Amount <= 0)))
+				return false;
+			if (!RequestShield(agent, equipment, shield))
+				return false;
+			if (DiagnosticLog.CanWrite)
+				DiagnosticLog.AgentEvent("PREFER2H", mission, agent, $"shield requested slot={shield} confirmed={main}/{current.CurrentUsageIndex} t={mission.CurrentTime:F2}");
+			return true;
+		}
+		var action = state.Decide(near, inRange, hold, twoHanded, shieldEquipped, strategy, mission.CurrentTime);
 		if (action == WeaponAction.Keep || !CanChangeWeapons(agent))
 			return false;
 
@@ -368,8 +396,7 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 			usage = FindUsageIndex(attack, TwoHandedClasses);
 			if (usage < 0)
 				return false;
-			agent.EnforceShieldUsage(UsageDirection.None);
-			if (!SwitchToSlot(agent, slot, usage))
+			if (!RequestWeapon(agent, slot, usage))
 				return false;
 		}
 		else
@@ -379,7 +406,7 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 				return false;
 			bool avoidThrust = settings.DiscourageThrustPolearm &&
 				(!settings.FriendOnlyDiscourageThrustPolearm || agent.Team.IsPlayerAlly);
-			if (!TryEquipShield(agent, equipment, main, off, hold, avoidThrust))
+			if (!TryEquipShield(agent, equipment, main, off, hold, avoidThrust, state, mission.CurrentTime))
 				return false;
 		}
 		state.Issued(action, mission.CurrentTime);
@@ -389,7 +416,7 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 	}
 
 	private static bool TryEquipShield(Agent agent, MissionEquipment equipment, EquipmentIndex main,
-		EquipmentIndex off, bool hold, bool avoidThrust)
+		EquipmentIndex off, bool hold, bool avoidThrust, WeaponPreference? followUp, float now)
 	{
 		EquipmentIndex shield = EquipmentIndex.None, weapon = EquipmentIndex.None;
 		int usage = -1, best = -1;
@@ -427,18 +454,21 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 			return false;
 		if (weapon != main || !IsCurrentUsageIndex(equipment[main], usage))
 		{
-			if (!SwitchToSlot(agent, weapon, usage))
+			if (!RequestWeapon(agent, weapon, usage))
 				return false;
-		}
-		// A main-hand request may be pending. Never write an offhand against a different main hand.
-		if (!agent.IsActive() || agent.IsMainAgent || !agent.IsAIControlled || agent.GetPrimaryWieldedItemIndex() != weapon ||
-			!TryGetWeapon(agent.Equipment, weapon, out var held) || !IsCurrentUsageIndex(held, usage))
+			// Never pair a pending draw with a second command in the same tick.
+			followUp?.AwaitShield(weapon, usage, shield, now);
 			return true;
-		var currentOff = agent.GetOffhandWieldedItemIndex();
-		if (currentOff != shield && (currentOff == EquipmentIndex.None || currentOff == off) &&
-			TryGetWeapon(agent.Equipment, shield, out var shieldItem) && IsShield(shieldItem) && shieldItem.HitPoints > 0)
-			agent.SetWieldedItemIndexAsClient(HandIndex.OffHand, shield, true, false, usage);
-		return true;
+		}
+		return off == EquipmentIndex.None && RequestShield(agent, equipment, shield);
+	}
+
+	private static bool RequestShield(Agent agent, MissionEquipment equipment, EquipmentIndex shield)
+	{
+		if (agent.GetOffhandWieldedItemIndex() != EquipmentIndex.None ||
+			!TryGetWeapon(equipment, shield, out var item) || !IsShield(item) || item.HitPoints <= 0)
+			return false;
+		return RequestWeapon(agent, shield);
 	}
 
 	private bool HasEnemyInsideRange(Mission mission, Agent agent, float range)
@@ -553,64 +583,31 @@ public class AutoMeleeWeaponSwitch : MissionBehavior
 	private static bool IsThrustOnlyPolearm(MissionWeapon weapon)
 		=> AgentMarkingSystem.IsThrustOnlyPolearm(weapon);
 
-	private static bool SwitchToSlot(Agent agent, EquipmentIndex slot, int usageIndex = -1)
-	{
-		if (agent == null || !agent.IsActive() || !agent.IsAIControlled || agent.IsMainAgent)
-		{
-			return false;
-		}
-		MissionEquipment equipment = agent.Equipment;
-		if (equipment == null || !TryGetWeapon(equipment, slot, out var weapon))
-		{
-			return false;
-		}
-		int num = NormalizeUsageIndex(weapon, usageIndex);
-		if (num < 0)
-		{
-			return false;
-		}
-		if (weapon.CurrentUsageIndex != num)
-			agent.SetUsageIndexOfWeaponInSlotAsClient(slot, num);
-		agent.SetWieldedItemIndexAsClient(HandIndex.MainHand, slot, true, false, num);
-		return true;
-	}
+	internal static bool CanToggleUsage(int count, int current, int target)
+		=> count == 2 && (uint)current < 2 && (uint)target < 2 && current != target;
 
-	private static bool SetMainHandUsage(Agent agent, EquipmentIndex slot, int usageIndex)
+	private static bool RequestWeapon(Agent agent, EquipmentIndex slot, int usage = -1)
 	{
-		if (agent == null || !agent.IsActive() || !agent.IsAIControlled || agent.IsMainAgent)
-		{
+		if (!agent.IsActive() || !agent.IsAIControlled || agent.IsMainAgent || !CanChangeWeapons(agent) ||
+			!TryGetWeapon(agent.Equipment, slot, out var weapon) ||
+			!IsUsageIndexValid(weapon, weapon.CurrentUsageIndex) ||
+			(usage >= 0 && !IsUsageIndexValid(weapon, usage)))
 			return false;
-		}
-		MissionEquipment equipment = agent.Equipment;
-		if (equipment == null || !TryGetWeapon(equipment, slot, out var weapon))
-		{
-			return false;
-		}
-		int num = NormalizeUsageIndex(weapon, usageIndex);
-		if (num < 0)
-		{
-			return false;
-		}
-		agent.SetUsageIndexOfWeaponInSlotAsClient(slot, num);
-		return true;
-	}
 
-	private static int NormalizeUsageIndex(MissionWeapon weapon, int requestedUsageIndex)
-	{
-		if (IsUsageIndexValid(weapon, requestedUsageIndex))
+		// Let the native equipment action update the model, pose and weapon usage together.
+		// A draw chooses its own usage. Never pre-write the destination slot or chain
+		// an alternative input while a different weapon is still in the hand.
+		if (agent.GetPrimaryWieldedItemIndex() != slot)
 		{
-			return requestedUsageIndex;
+			if (agent.GetOffhandWieldedItemIndex() == slot)
+				return false;
+			agent.TryToWieldWeaponInSlot(slot, Agent.WeaponWieldActionType.WithAnimation, isWieldedOnSpawn: false);
+			return true;
 		}
-		int currentUsageIndex = weapon.CurrentUsageIndex;
-		if (IsUsageIndexValid(weapon, currentUsageIndex))
-		{
-			return currentUsageIndex;
-		}
-		if (GetUsageCountSafe(weapon) <= 0)
-		{
-			return -1;
-		}
-		return 0;
+		if (!CanToggleUsage(weapon.WeaponsCount, weapon.CurrentUsageIndex, usage))
+			return false;
+		agent.EventControlFlags |= Agent.EventControlFlag.ToggleAlternativeWeapon;
+		return true;
 	}
 
 	private static bool TryGetWeapon(MissionEquipment equipment, EquipmentIndex slot, out MissionWeapon weapon)

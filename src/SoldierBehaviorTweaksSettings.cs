@@ -101,7 +101,7 @@ internal sealed class SoldierBehaviorTweaksSettings : AttributeGlobalSettings<So
 	}
 
 	[SettingPropertyGroup("部队行为微调")]
-	[SettingPropertyBool("投掷武器 — 禁用近战", Order = 3, RequireRestart = false, HintText = "允许射击时尝试将投斧、标枪、飞刀调回投掷用途。若 AI 持续切回近战，暂停纠正。停射时步兵可尝试改用单手武器配盾。玩家不受影响。")]
+	[SettingPropertyBool("投掷武器 — 禁用近战", Order = 3, RequireRestart = false, HintText = "允许射击时尝试用原生改握动作恢复投掷用途。停射待命时由 AI 选武器。敌人进入 3.5 米时，持近战握法投掷物的配盾步兵可尝试一次换单手武器。玩家不受影响。")]
 	public bool EnableThrowNoMelee
 	{
 		get
@@ -119,7 +119,7 @@ internal sealed class SoldierBehaviorTweaksSettings : AttributeGlobalSettings<So
 	}
 
 	[SettingPropertyGroup("部队行为微调")]
-	[SettingPropertyBool("双手武器优先", Order = 4, RequireRestart = false, HintText = "步行 AI 在敌人接近 3.5 米（敌骑 5 米）时换双手剑或斧。8 米内无敌人时尝试换回盾牌和投掷或单手武器。停射待命时只尝试一次单手配盾。进入近身范围后，等 8 米内无敌人再回盾。")]
+	[SettingPropertyBool("双手武器优先", Order = 4, RequireRestart = false, HintText = "步行 AI 在敌人接近 3.5 米（敌骑 5 米）时换双手剑或斧。8 米内无敌人时尝试换回盾牌和投掷或单手武器。停射待命时由 AI 选武器。进入近身范围后，等 8 米内无敌人再尝试回盾。换装使用原生动画。")]
 	public bool PreferTwoHanded
 	{
 		get
